@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { postParentMessageWithParams } from "@/utils/postParentMessage";
 import { SimpleVideosPlayer } from "@/components/simple-videos-player";
@@ -9,7 +9,115 @@ import PlaybackBar from "@/components/playback-bar";
 import { TimeProvider, usePlayback, useTime } from "@/context/time-context";
 import Sidebar from "@/components/side-nav";
 import Loading from "@/components/loading-component";
-import { getAdjacentEpisodesVideoInfo } from "./fetch-data";
+import { getAdjacentEpisodesVideoInfo, TaskTimelineEntry } from "./fetch-data";
+
+/**
+ * Binary search to find the current task based on timestamp.
+ * Returns the last entry where timestamp <= currentTime.
+ */
+function findCurrentTask(
+  taskTimeline: TaskTimelineEntry[],
+  currentTime: number
+): TaskTimelineEntry | null {
+  if (taskTimeline.length === 0) return null;
+
+  let left = 0;
+  let right = taskTimeline.length - 1;
+  let result: TaskTimelineEntry | null = null;
+
+  while (left <= right) {
+    const mid = Math.floor((left + right) / 2);
+    if (taskTimeline[mid].timestamp <= currentTime) {
+      result = taskTimeline[mid];
+      left = mid + 1;
+    } else {
+      right = mid - 1;
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Displays the current task dynamically based on playback time.
+ * Highlights in orange when the task changes.
+ */
+function DynamicTaskDisplay({ taskTimeline }: { taskTimeline: TaskTimelineEntry[] }) {
+  const { currentTime } = useTime();
+  const [isHighlighted, setIsHighlighted] = useState(false);
+  const prevTaskIndexRef = useRef<number | null>(null);
+  const highlightTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+
+  // Find current task based on timestamp
+  const currentTask = useMemo(
+    () => findCurrentTask(taskTimeline, currentTime),
+    [taskTimeline, currentTime]
+  );
+
+  // Detect task changes and trigger highlight
+  useEffect(() => {
+    if (!currentTask) return;
+
+    const currentTaskIndex = currentTask.taskIndex;
+
+    // Check if task changed (and it's not the initial render)
+    if (prevTaskIndexRef.current !== null && prevTaskIndexRef.current !== currentTaskIndex) {
+      setIsHighlighted(true);
+
+      // Clear any existing timeout
+      if (highlightTimeoutRef.current) {
+        clearTimeout(highlightTimeoutRef.current);
+      }
+
+      // Fade highlight after 1.5 seconds
+      highlightTimeoutRef.current = setTimeout(() => {
+        setIsHighlighted(false);
+      }, 1500);
+    }
+
+    prevTaskIndexRef.current = currentTaskIndex;
+
+    return () => {
+      if (highlightTimeoutRef.current) {
+        clearTimeout(highlightTimeoutRef.current);
+      }
+    };
+  }, [currentTask]);
+
+  if (!currentTask) return null;
+
+  const hasMultipleTasks = taskTimeline.length > 1;
+
+  return (
+    <div
+      className={`mb-6 p-4 rounded-lg border transition-all duration-300 ${isHighlighted
+          ? "bg-orange-900/50 border-orange-500 shadow-lg shadow-orange-500/20"
+          : "bg-slate-800 border-slate-600"
+        }`}
+    >
+      <div className="flex items-center gap-2">
+        <p className="text-slate-300">
+          <span className="font-semibold text-slate-100">Language Instruction:</span>
+        </p>
+        {hasMultipleTasks && (
+          <span className={`text-xs px-2 py-0.5 rounded-full transition-colors duration-300 ${isHighlighted
+              ? "bg-orange-600 text-white"
+              : "bg-slate-700 text-slate-300"
+            }`}>
+            Task {currentTask.taskIndex + 1} of {taskTimeline.length}
+          </span>
+        )}
+      </div>
+      <div className="mt-2 text-slate-300">
+        {currentTask.task.split('\n').map((instruction: string, index: number) => (
+          <p key={index} className="mb-1">
+            {instruction}
+          </p>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 export default function EpisodeViewer({
   data,
@@ -46,7 +154,7 @@ function EpisodeViewerInner({ data, org, dataset }: { data: any; org?: string; d
     videosInfo,
     chartDataGroups,
     episodes,
-    task,
+    taskTimeline,
   } = data;
 
   const [videosReady, setVideosReady] = useState(!videosInfo.length);
@@ -238,20 +346,9 @@ function EpisodeViewerInner({ data, org, dataset }: { data: any; org?: string; d
           />
         )}
 
-        {/* Language Instruction */}
-        {task && (
-          <div className="mb-6 p-4 bg-slate-800 rounded-lg border border-slate-600">
-            <p className="text-slate-300">
-              <span className="font-semibold text-slate-100">Language Instruction:</span>
-            </p>
-            <div className="mt-2 text-slate-300">
-              {task.split('\n').map((instruction: string, index: number) => (
-                <p key={index} className="mb-1">
-                  {instruction}
-                </p>
-              ))}
-            </div>
-          </div>
+        {/* Language Instruction - Dynamic display with task change highlighting */}
+        {taskTimeline && taskTimeline.length > 0 && (
+          <DynamicTaskDisplay taskTimeline={taskTimeline} />
         )}
 
         {/* Graph */}

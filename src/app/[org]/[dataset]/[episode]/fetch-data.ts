@@ -11,6 +11,13 @@ import { getDatasetVersion, buildVersionedUrl, getAuthHeaders } from "@/utils/ve
 
 const SERIES_NAME_DELIMITER = " | ";
 
+/** Represents a task change point in the episode timeline */
+export type TaskTimelineEntry = {
+  timestamp: number;      // When this task starts
+  task: string;           // The task description
+  taskIndex: number;      // Original task_index from data
+};
+
 export async function getEpisodeData(
   org: string,
   dataset: string,
@@ -51,19 +58,19 @@ export async function getAdjacentEpisodesVideoInfo(
     const version = await getDatasetVersion(repoId);
     const jsonUrl = buildVersionedUrl(repoId, version, "meta/info.json");
     const info = await fetchJson<DatasetMetadata>(jsonUrl);
-    
+
     const totalEpisodes = info.total_episodes;
-    const adjacentVideos: Array<{episodeId: number; videosInfo: any[]}> = [];
-    
+    const adjacentVideos: Array<{ episodeId: number; videosInfo: any[] }> = [];
+
     // Calculate adjacent episode IDs
     for (let offset = -radius; offset <= radius; offset++) {
       if (offset === 0) continue; // Skip current episode
-      
+
       const episodeId = currentEpisodeId + offset;
       if (episodeId >= 0 && episodeId < totalEpisodes) {
         try {
           let videosInfo: any[] = [];
-          
+
           if (version === "v3.0") {
             const episodeMetadata = await loadEpisodeMetadataV3Simple(repoId, version, episodeId);
             videosInfo = extractVideoInfoV3WithSegmentation(repoId, version, info, episodeMetadata);
@@ -84,14 +91,14 @@ export async function getAdjacentEpisodesVideoInfo(
                 };
               });
           }
-          
+
           adjacentVideos.push({ episodeId, videosInfo });
-                  } catch {
-            // Skip failed episodes silently
-          }
+        } catch {
+          // Skip failed episodes silently
+        }
       }
     }
-    
+
     return adjacentVideos;
   } catch {
     // Return empty array on error
@@ -120,19 +127,19 @@ async function getEpisodeDataV2(
   const episodes =
     process.env.EPISODES === undefined
       ? Array.from(
-          { length: datasetInfo.total_episodes },
-          // episode id starts from 0
-          (_, i) => i,
-        )
+        { length: datasetInfo.total_episodes },
+        // episode id starts from 0
+        (_, i) => i,
+      )
       : process.env.EPISODES
-          .split(/\s+/)
-          .map((x) => parseInt(x.trim(), 10))
-          .filter((x) => !isNaN(x));
+        .split(/\s+/)
+        .map((x) => parseInt(x.trim(), 10))
+        .filter((x) => !isNaN(x));
 
-      // Videos information
-    const videosInfo = Object.entries(info.features)
-      .filter(([, value]) => value.dtype === "video")
-      .map(([key]) => {
+  // Videos information
+  const videosInfo = Object.entries(info.features)
+    .filter(([, value]) => value.dtype === "video")
+    .map(([key]) => {
       const videoPath = formatStringWithVars(info.video_path, {
         video_key: key,
         episode_chunk: episode_chunk.toString().padStart(3, "0"),
@@ -180,9 +187,9 @@ async function getEpisodeDataV2(
       value: Array.isArray(column_names)
         ? column_names.map((name) => `${key}${SERIES_NAME_DELIMITER}${name}`)
         : Array.from(
-            { length: columnNames.find((c) => c.key === key)?.length ?? 1 },
-            (_, i) => `${key}${SERIES_NAME_DELIMITER}${i}`,
-          ),
+          { length: columnNames.find((c) => c.key === key)?.length ?? 1 },
+          (_, i) => `${key}${SERIES_NAME_DELIMITER}${i}`,
+        ),
     };
   });
 
@@ -196,80 +203,96 @@ async function getEpisodeDataV2(
   );
 
   const arrayBuffer = await fetchParquetFile(parquetUrl);
-  
-  // Extract task - first check for language instructions (preferred), then fallback to task field or tasks.jsonl
-  let task: string | undefined;
+
+  // Load all data for task timeline extraction
   let allData: any[] = [];
-  
-  // Load data first
   try {
     allData = await readParquetAsObjects(arrayBuffer, []);
-  } catch (error) {
+  } catch {
     // Could not read parquet data
   }
-  
-  // First check for language_instruction fields in the data (preferred)
-  if (allData.length > 0) {
-    const firstRow = allData[0];
-    const languageInstructions: string[] = [];
-    
-    // Check for language_instruction field
-    if (firstRow.language_instruction) {
-      languageInstructions.push(firstRow.language_instruction);
-    }
-    
-    // Check for numbered language_instruction fields
-    let instructionNum = 2;
-    while (firstRow[`language_instruction_${instructionNum}`]) {
-      languageInstructions.push(firstRow[`language_instruction_${instructionNum}`]);
-      instructionNum++;
-    }
-    
-    // Join all instructions with line breaks
-    if (languageInstructions.length > 0) {
-      task = languageInstructions.join('\n');
-    }
-  }
-  
-  // If no language instructions found, try direct task field
-  if (!task && allData.length > 0 && allData[0].task) {
-    task = allData[0].task;
-  }
-  
-  // If still no task found, try loading from tasks.jsonl metadata file (v2.x format)
-  if (!task && allData.length > 0) {
-    try {
-      const tasksUrl = buildVersionedUrl(repoId, version, "meta/tasks.jsonl");
-      const tasksResponse = await fetch(tasksUrl, {
-        headers: getAuthHeaders()
+
+  // Build task timeline by tracking task_index changes across all frames
+  const taskTimeline: TaskTimelineEntry[] = [];
+
+  // First, try to load tasks metadata to build task index -> string mapping
+  let taskIndexToString: Map<number, string> = new Map();
+
+  try {
+    const tasksUrl = buildVersionedUrl(repoId, version, "meta/tasks.jsonl");
+    const tasksResponse = await fetch(tasksUrl, {
+      headers: getAuthHeaders()
+    });
+
+    if (tasksResponse.ok) {
+      const tasksText = await tasksResponse.text();
+      const tasksData = tasksText
+        .split('\n')
+        .filter(line => line.trim())
+        .map(line => JSON.parse(line));
+
+      tasksData.forEach((taskData: any) => {
+        const idx = typeof taskData.task_index === 'bigint' ? Number(taskData.task_index) : taskData.task_index;
+        if (idx !== undefined && taskData.task) {
+          taskIndexToString.set(idx, taskData.task);
+        }
       });
-      
-      if (tasksResponse.ok) {
-        const tasksText = await tasksResponse.text();
-        // Parse JSONL format (one JSON object per line)
-        const tasksData = tasksText
-          .split('\n')
-          .filter(line => line.trim())
-          .map(line => JSON.parse(line));
-        
-        if (tasksData && tasksData.length > 0) {
-          const taskIndex = allData[0].task_index;
-          
-          // Convert BigInt to number for comparison
-          const taskIndexNum = typeof taskIndex === 'bigint' ? Number(taskIndex) : taskIndex;
-          
-          // Find task by task_index
-          const taskData = tasksData.find(t => t.task_index === taskIndexNum);
-          if (taskData) {
-            task = taskData.task;
+    }
+  } catch {
+    // No tasks metadata file for this v2.x dataset
+  }
+
+  // Iterate through all frames to detect task changes
+  if (allData.length > 0) {
+    let lastTaskIndex: number | undefined;
+
+    for (let i = 0; i < allData.length; i++) {
+      const row = allData[i];
+      const timestamp = row.timestamp ?? i / info.fps;
+
+      // Get task_index from this frame
+      const rawTaskIndex = row.task_index;
+      const taskIndex = typeof rawTaskIndex === 'bigint' ? Number(rawTaskIndex) : rawTaskIndex;
+
+      // Check if task changed
+      if (taskIndex !== undefined && taskIndex !== lastTaskIndex) {
+        // Get task string - first try taskIndexToString map
+        let taskStr = taskIndexToString.get(taskIndex);
+
+        if (!taskStr) {
+          // Try language_instruction field
+          const languageInstructions: string[] = [];
+          if (row.language_instruction) {
+            languageInstructions.push(row.language_instruction);
+          }
+          let instructionNum = 2;
+          while (row[`language_instruction_${instructionNum}`]) {
+            languageInstructions.push(row[`language_instruction_${instructionNum}`]);
+            instructionNum++;
+          }
+          if (languageInstructions.length > 0) {
+            taskStr = languageInstructions.join('\n');
           }
         }
+
+        // Try direct task field as last resort
+        if (!taskStr && row.task) {
+          taskStr = row.task;
+        }
+
+        if (taskStr) {
+          taskTimeline.push({
+            timestamp,
+            task: taskStr,
+            taskIndex: taskIndex,
+          });
+        }
+
+        lastTaskIndex = taskIndex;
       }
-    } catch (error) {
-      // No tasks metadata file for this v2.x dataset
     }
   }
-  
+
   const data = await readParquetColumn(arrayBuffer, filteredColumnNames);
   // Flatten and map to array of objects for chartData
   const seriesNames = [
@@ -415,7 +438,7 @@ async function getEpisodeDataV2(
     episodes,
     ignoredColumns,
     duration,
-    task,
+    taskTimeline,
   };
 }
 
@@ -439,17 +462,17 @@ async function getEpisodeDataV3(
 
   // Load episode metadata to get timestamps for episode 0
   const episodeMetadata = await loadEpisodeMetadataV3Simple(repoId, version, episodeId);
-  
+
   // Create video info with segmentation using the metadata
   const videosInfo = extractVideoInfoV3WithSegmentation(repoId, version, info, episodeMetadata);
 
   // Load episode data for charts
-  const { chartDataGroups, ignoredColumns, task } = await loadEpisodeDataV3(repoId, version, info, episodeMetadata);
+  const { chartDataGroups, ignoredColumns, taskTimeline } = await loadEpisodeDataV3(repoId, version, info, episodeMetadata);
 
   // Calculate duration from episode length and FPS if available
-  const duration = episodeMetadata.length ? episodeMetadata.length / info.fps : 
-                   (episodeMetadata.video_to_timestamp - episodeMetadata.video_from_timestamp);
-  
+  const duration = episodeMetadata.length ? episodeMetadata.length / info.fps :
+    (episodeMetadata.video_to_timestamp - episodeMetadata.video_from_timestamp);
+
   return {
     datasetInfo,
     episodeId,
@@ -458,7 +481,7 @@ async function getEpisodeDataV3(
     episodes,
     ignoredColumns,
     duration,
-    task,
+    taskTimeline,
   };
 }
 
@@ -468,117 +491,116 @@ async function loadEpisodeDataV3(
   version: string,
   info: DatasetMetadata,
   episodeMetadata: any,
-): Promise<{ chartDataGroups: any[]; ignoredColumns: string[]; task?: string }> {
+): Promise<{ chartDataGroups: any[]; ignoredColumns: string[]; taskTimeline: TaskTimelineEntry[] }> {
   // Build data file path using chunk and file indices
   const dataChunkIndex = episodeMetadata.data_chunk_index || 0;
   const dataFileIndex = episodeMetadata.data_file_index || 0;
   const dataPath = `data/chunk-${dataChunkIndex.toString().padStart(3, "0")}/file-${dataFileIndex.toString().padStart(3, "0")}.parquet`;
-  
+
   try {
     const dataUrl = buildVersionedUrl(repoId, version, dataPath);
     const arrayBuffer = await fetchParquetFile(dataUrl);
     const fullData = await readParquetAsObjects(arrayBuffer, []);
-    
+
     // Extract the episode-specific data slice
     // Convert BigInt to number if needed
     const fromIndex = Number(episodeMetadata.dataset_from_index || 0);
     const toIndex = Number(episodeMetadata.dataset_to_index || fullData.length);
-    
+
     // Find the starting index of this parquet file by checking the first row's index
     // This handles the case where episodes are split across multiple parquet files
     let fileStartIndex = 0;
     if (fullData.length > 0 && fullData[0].index !== undefined) {
       fileStartIndex = Number(fullData[0].index);
     }
-    
+
     // Adjust indices to be relative to this file's starting position
     const localFromIndex = Math.max(0, fromIndex - fileStartIndex);
     const localToIndex = Math.min(fullData.length, toIndex - fileStartIndex);
-    
+
     const episodeData = fullData.slice(localFromIndex, localToIndex);
-    
+
     if (episodeData.length === 0) {
-      return { chartDataGroups: [], ignoredColumns: [], task: undefined };
+      return { chartDataGroups: [], ignoredColumns: [], taskTimeline: [] };
     }
-    
+
     // Convert to the same format as v2.x for compatibility with existing chart code
     const { chartDataGroups, ignoredColumns } = processEpisodeDataForCharts(episodeData, info, episodeMetadata);
-    
-    // First check for language_instruction fields in the data (preferred)
-    let task: string | undefined;
-    if (episodeData.length > 0) {
-      const firstRow = episodeData[0];
-      const languageInstructions: string[] = [];
-      
-      // Check for language_instruction field
-      if (firstRow.language_instruction) {
-        languageInstructions.push(firstRow.language_instruction);
-      }
-      
-      // Check for numbered language_instruction fields
-      let instructionNum = 2;
-      while (firstRow[`language_instruction_${instructionNum}`]) {
-        languageInstructions.push(firstRow[`language_instruction_${instructionNum}`]);
-        instructionNum++;
-      }
-      
-      // If no instructions found in first row, check a few more rows
-      if (languageInstructions.length === 0 && episodeData.length > 1) {
-        const middleIndex = Math.floor(episodeData.length / 2);
-        const lastIndex = episodeData.length - 1;
-        
-        [middleIndex, lastIndex].forEach((idx) => {
-          const row = episodeData[idx];
-          
-          if (row.language_instruction && languageInstructions.length === 0) {
-            // Use this row's instructions
-            if (row.language_instruction) {
-              languageInstructions.push(row.language_instruction);
-            }
-            let num = 2;
-            while (row[`language_instruction_${num}`]) {
-              languageInstructions.push(row[`language_instruction_${num}`]);
-              num++;
-            }
-          }
-        });
-      }
-      
-      // Join all instructions with line breaks
-      if (languageInstructions.length > 0) {
-        task = languageInstructions.join('\n');
-      }
+
+    // Build task timeline by tracking task_index changes across all frames
+    const taskTimeline: TaskTimelineEntry[] = [];
+
+    // First, try to load tasks metadata to build task index -> string mapping
+    let taskIndexToString: Map<number, string> = new Map();
+
+    try {
+      const tasksUrl = buildVersionedUrl(repoId, version, "meta/tasks.parquet");
+      const tasksArrayBuffer = await fetchParquetFile(tasksUrl);
+      const tasksData = await readParquetAsObjects(tasksArrayBuffer, []);
+
+      tasksData.forEach((taskData, idx) => {
+        const taskStr = taskData.__index_level_0__ || taskData.task || taskData['task'] || taskData[0];
+        if (taskStr) {
+          taskIndexToString.set(idx, taskStr);
+        }
+      });
+    } catch {
+      // Could not load tasks metadata - will try language_instruction fields instead
     }
-    
-    // If no language instructions found, fall back to tasks metadata
-    if (!task) {
-      try {
-        // Load tasks metadata
-        const tasksUrl = buildVersionedUrl(repoId, version, "meta/tasks.parquet");
-        const tasksArrayBuffer = await fetchParquetFile(tasksUrl);
-        const tasksData = await readParquetAsObjects(tasksArrayBuffer, []);
-        
-        if (episodeData.length > 0 && tasksData && tasksData.length > 0) {
-          const taskIndex = episodeData[0].task_index;
-          
-          // Convert BigInt to number for comparison
-          const taskIndexNum = typeof taskIndex === 'bigint' ? Number(taskIndex) : taskIndex;
-          
-          // Look up task by index
-          if (taskIndexNum !== undefined && taskIndexNum < tasksData.length) {
-            const taskData = tasksData[taskIndexNum];
-            // Extract task from __index_level_0__ field
-            task = taskData.__index_level_0__ || taskData.task || taskData['task'] || taskData[0];
+
+    // Calculate video duration for timestamp mapping
+    let videoDuration = episodeData.length;
+    if (episodeMetadata) {
+      videoDuration = (episodeMetadata.video_to_timestamp || 30) - (episodeMetadata.video_from_timestamp || 0);
+    }
+
+    // Iterate through episode data and detect task changes
+    let lastTaskIndex: number | undefined;
+
+    for (let i = 0; i < episodeData.length; i++) {
+      const row = episodeData[i];
+      const timestamp = (i / Math.max(episodeData.length - 1, 1)) * videoDuration;
+
+      // Get task_index from this frame
+      const rawTaskIndex = row.task_index;
+      const taskIndex = typeof rawTaskIndex === 'bigint' ? Number(rawTaskIndex) : rawTaskIndex;
+
+      // Check if task changed
+      if (taskIndex !== undefined && taskIndex !== lastTaskIndex) {
+        // Get task string - first try taskIndexToString map, then language_instruction
+        let taskStr = taskIndexToString.get(taskIndex);
+
+        if (!taskStr) {
+          // Try language_instruction field
+          const languageInstructions: string[] = [];
+          if (row.language_instruction) {
+            languageInstructions.push(row.language_instruction);
+          }
+          let instructionNum = 2;
+          while (row[`language_instruction_${instructionNum}`]) {
+            languageInstructions.push(row[`language_instruction_${instructionNum}`]);
+            instructionNum++;
+          }
+          if (languageInstructions.length > 0) {
+            taskStr = languageInstructions.join('\n');
           }
         }
-      } catch (error) {
-        // Could not load tasks metadata - dataset might not have language tasks
+
+        if (taskStr) {
+          taskTimeline.push({
+            timestamp,
+            task: taskStr,
+            taskIndex: taskIndex,
+          });
+        }
+
+        lastTaskIndex = taskIndex;
       }
     }
-    
-    return { chartDataGroups, ignoredColumns, task };
+
+    return { chartDataGroups, ignoredColumns, taskTimeline };
   } catch {
-    return { chartDataGroups: [], ignoredColumns: [], task: undefined };
+    return { chartDataGroups: [], ignoredColumns: [], taskTimeline: [] };
   }
 }
 
@@ -588,7 +610,7 @@ function processEpisodeDataForCharts(
   info: DatasetMetadata,
   episodeMetadata?: any,
 ): { chartDataGroups: any[]; ignoredColumns: string[] } {
-  
+
   // Get numeric column features
   const columnNames = Object.entries(info.features)
     .filter(
@@ -600,17 +622,17 @@ function processEpisodeDataForCharts(
 
   // Convert parquet data to chart format
   let seriesNames: string[] = [];
-  
+
   // Dynamically create a mapping from numeric indices to feature names based on actual dataset features
   const v3IndexToFeatureMap: Record<string, string> = {};
-  
+
   // Build mapping based on what features actually exist in the dataset
   const featureKeys = Object.keys(info.features);
-  
+
   // Common feature order for v3.0 datasets (but only include if they exist)
   const expectedFeatureOrder = [
     'observation.state',
-    'action', 
+    'action',
     'timestamp',
     'episode_index',
     'frame_index',
@@ -619,7 +641,7 @@ function processEpisodeDataForCharts(
     'index',
     'task_index'
   ];
-  
+
   // Map indices to features that actually exist
   let currentIndex = 0;
   expectedFeatureOrder.forEach(feature => {
@@ -628,15 +650,15 @@ function processEpisodeDataForCharts(
       currentIndex++;
     }
   });
-  
+
   // Columns to exclude from charts (note: 'task' is intentionally not excluded as we want to access it)
   const excludedColumns = ['index', 'task_index', 'episode_index', 'frame_index', 'next.done'];
 
   // Create columns structure similar to V2.1 for proper hierarchical naming
   const columns = Object.entries(info.features)
-    .filter(([key, value]) => 
-      ["float32", "int32"].includes(value.dtype) && 
-      value.shape.length === 1 && 
+    .filter(([key, value]) =>
+      ["float32", "int32"].includes(value.dtype) &&
+      value.shape.length === 1 &&
       !excludedColumns.includes(key)
     )
     .map(([key, feature]) => {
@@ -650,9 +672,9 @@ function processEpisodeDataForCharts(
         value: Array.isArray(column_names)
           ? column_names.map((name) => `${key}${SERIES_NAME_DELIMITER}${name}`)
           : Array.from(
-              { length: feature.shape[0] || 1 },
-              (_, i) => `${key}${SERIES_NAME_DELIMITER}${i}`,
-            ),
+            { length: feature.shape[0] || 1 },
+            (_, i) => `${key}${SERIES_NAME_DELIMITER}${i}`,
+          ),
       };
     });
 
@@ -660,19 +682,19 @@ function processEpisodeDataForCharts(
   if (episodeData.length > 0) {
     const firstRow = episodeData[0];
     const allKeys: string[] = [];
-    
+
     Object.entries(firstRow || {}).forEach(([key, value]) => {
       if (key === 'timestamp') return; // Skip timestamp, we'll add it separately
-      
+
       // Map numeric key to feature name if available
       const featureName = v3IndexToFeatureMap[key] || key;
-      
+
       // Skip if feature doesn't exist in dataset
       if (!info.features[featureName]) return;
-      
+
       // Skip excluded columns
       if (excludedColumns.includes(featureName)) return;
-      
+
       // Find the matching column definition to get proper names
       const columnDef = columns.find(col => col.key === featureName);
       if (columnDef && Array.isArray(value) && value.length > 0) {
@@ -690,7 +712,7 @@ function processEpisodeDataForCharts(
         allKeys.push(featureName);
       }
     });
-    
+
     seriesNames = ["timestamp", ...allKeys];
   } else {
     // Fallback to column-based approach like V2.1
@@ -702,7 +724,7 @@ function processEpisodeDataForCharts(
 
   const chartData = episodeData.map((row, index) => {
     const obj: Record<string, number> = {};
-    
+
     // Add timestamp aligned with video timing
     // For v3.0, we need to map the episode data index to the actual video duration
     let videoDuration = episodeData.length; // Fallback to data length
@@ -711,7 +733,7 @@ function processEpisodeDataForCharts(
       videoDuration = (episodeMetadata.video_to_timestamp || 30) - (episodeMetadata.video_from_timestamp || 0);
     }
     obj["timestamp"] = (index / Math.max(episodeData.length - 1, 1)) * videoDuration;
-    
+
     // Add all data columns using hierarchical naming
     if (row && typeof row === 'object') {
       Object.entries(row).forEach(([key, value]) => {
@@ -719,19 +741,19 @@ function processEpisodeDataForCharts(
           // Timestamp is already handled above
           return;
         }
-        
+
         // Map numeric key to feature name if available
         const featureName = v3IndexToFeatureMap[key] || key;
-        
+
         // Skip if feature doesn't exist in dataset
         if (!info.features[featureName]) return;
-        
+
         // Skip excluded columns
         if (excludedColumns.includes(featureName)) return;
-        
+
         // Find the matching column definition to get proper series names
         const columnDef = columns.find(col => col.key === featureName);
-        
+
         if (Array.isArray(value) && columnDef) {
           // For array values like observation.state and action, use proper hierarchical naming
           value.forEach((val, idx) => {
@@ -750,7 +772,7 @@ function processEpisodeDataForCharts(
         }
       });
     }
-    
+
     return obj;
   });
 
@@ -768,7 +790,7 @@ function processEpisodeDataForCharts(
   // Group processing logic (using SERIES_NAME_DELIMITER like v2.1)
   const numericKeys = seriesNames.filter((k) => k !== "timestamp");
   const suffixGroupsMap: Record<string, string[]> = {};
-  
+
   for (const key of numericKeys) {
     const parts = key.split(SERIES_NAME_DELIMITER);
     const suffix = parts[1] || parts[0]; // fallback to key if no delimiter
@@ -776,7 +798,7 @@ function processEpisodeDataForCharts(
     suffixGroupsMap[suffix].push(key);
   }
   const suffixGroups = Object.values(suffixGroupsMap);
-  
+
 
   // Compute min/max for each suffix group
   const groupStats: Record<string, { min: number; max: number }> = {};
@@ -893,12 +915,12 @@ function extractVideoInfoV3WithSegmentation(
 
   const videosInfo = videoFeatures.map(([videoKey]) => {
     // Check if we have per-camera metadata in the episode row
-    const cameraSpecificKeys = Object.keys(episodeMetadata).filter(key => 
+    const cameraSpecificKeys = Object.keys(episodeMetadata).filter(key =>
       key.startsWith(`videos/${videoKey}/`)
     );
-    
+
     let chunkIndex, fileIndex, segmentStart, segmentEnd;
-    
+
     if (cameraSpecificKeys.length > 0) {
       // Use camera-specific metadata
       const chunkValue = episodeMetadata[`videos/${videoKey}/chunk_index`];
@@ -914,10 +936,10 @@ function extractVideoInfoV3WithSegmentation(
       segmentStart = episodeMetadata.video_from_timestamp || 0;
       segmentEnd = episodeMetadata.video_to_timestamp || 30;
     }
-    
+
     const videoPath = `videos/${videoKey}/chunk-${chunkIndex.toString().padStart(3, "0")}/file-${fileIndex.toString().padStart(3, "0")}.mp4`;
     const fullUrl = buildVersionedUrl(repoId, version, videoPath);
-    
+
     return {
       filename: videoKey,
       url: fullUrl,
@@ -940,11 +962,11 @@ async function loadEpisodeMetadataV3Simple(
 ): Promise<any> {
   // Pattern: meta/episodes/chunk-{chunk_index:03d}/file-{file_index:03d}.parquet
   // Most datasets have all episodes in chunk-000/file-000, but episodes can be split across files
-  
+
   let episodeRow = null;
   let fileIndex = 0;
   const chunkIndex = 0; // Episodes are typically in chunk-000
-  
+
   // Try loading episode metadata files until we find the episode
   while (!episodeRow) {
     const episodesMetadataPath = `meta/episodes/chunk-${chunkIndex.toString().padStart(3, "0")}/file-${fileIndex.toString().padStart(3, "0")}.parquet`;
@@ -953,23 +975,23 @@ async function loadEpisodeMetadataV3Simple(
     try {
       const arrayBuffer = await fetchParquetFile(episodesMetadataUrl);
       const episodesData = await readParquetAsObjects(arrayBuffer, []);
-      
+
       if (episodesData.length === 0) {
         // Empty file, try next one
         fileIndex++;
         continue;
       }
-      
+
       // Find the row for the requested episode by episode_index
       for (const row of episodesData) {
         const parsedRow = parseEpisodeRowSimple(row);
-        
+
         if (parsedRow.episode_index === episodeId) {
           episodeRow = row;
           break;
         }
       }
-      
+
       if (!episodeRow) {
         // Not in this file, try the next one
         fileIndex++;
@@ -979,7 +1001,7 @@ async function loadEpisodeMetadataV3Simple(
       throw new Error(`Episode ${episodeId} not found in metadata (searched up to file-${fileIndex.toString().padStart(3, "0")}.parquet)`);
     }
   }
-  
+
   // Convert the row to a usable format
   return parseEpisodeRowSimple(episodeRow);
 }
@@ -997,7 +1019,7 @@ function parseEpisodeRowSimple(row: any): any {
         if (typeof value === 'number') return value;
         return parseInt(value) || 0;
       };
-      
+
       const episodeData: any = {
         episode_index: toBigIntSafe(row['episode_index']),
         data_chunk_index: toBigIntSafe(row['data/chunk_index']),
@@ -1006,14 +1028,14 @@ function parseEpisodeRowSimple(row: any): any {
         dataset_to_index: toBigIntSafe(row['dataset_to_index']),
         length: toBigIntSafe(row['length']),
       };
-      
+
       // Handle video metadata - look for video-specific keys
       const videoKeys = Object.keys(row).filter(key => key.includes('videos/') && key.includes('/chunk_index'));
       if (videoKeys.length > 0) {
         // Use the first video stream for basic info
         const firstVideoKey = videoKeys[0];
         const videoBaseName = firstVideoKey.replace('/chunk_index', '');
-        
+
         episodeData.video_chunk_index = toBigIntSafe(row[`${videoBaseName}/chunk_index`]);
         episodeData.video_file_index = toBigIntSafe(row[`${videoBaseName}/file_index`]);
         episodeData.video_from_timestamp = row[`${videoBaseName}/from_timestamp`] || 0;
@@ -1025,7 +1047,7 @@ function parseEpisodeRowSimple(row: any): any {
         episodeData.video_from_timestamp = 0;
         episodeData.video_to_timestamp = 30;
       }
-      
+
       // Store the raw row data to preserve per-camera metadata
       // This allows extractVideoInfoV3WithSegmentation to access camera-specific timestamps
       Object.keys(row).forEach(key => {
@@ -1033,7 +1055,7 @@ function parseEpisodeRowSimple(row: any): any {
           episodeData[key] = row[key];
         }
       });
-      
+
       return episodeData;
     } else {
       // Fallback to numeric keys for compatibility
@@ -1049,11 +1071,11 @@ function parseEpisodeRowSimple(row: any): any {
         video_to_timestamp: row['8'] || 30,
         length: row['9'] || 30,
       };
-      
+
       return episodeData;
     }
   }
-  
+
   // Fallback if parsing fails
   const fallback = {
     episode_index: 0,
@@ -1067,7 +1089,7 @@ function parseEpisodeRowSimple(row: any): any {
     video_to_timestamp: 30,
     length: 30,
   };
-  
+
   return fallback;
 }
 
