@@ -24,6 +24,8 @@ export const VideosPlayer = ({
 }: VideoPlayerProps) => {
   const { currentTime, setCurrentTime, isPlaying, setIsPlaying } = useTime();
   const videoRefs = useRef<HTMLVideoElement[]>([]);
+  const isPlayingRef = useRef(isPlaying);
+  useEffect(() => { isPlayingRef.current = isPlaying; }, [isPlaying]);
   // Hidden/enlarged state and hidden menu
   const [hiddenVideos, setHiddenVideos] = useState<string[]>([]);
   // Find the index of the first visible (not hidden) video
@@ -162,12 +164,13 @@ export const VideosPlayer = ({
 
       // Use a loose threshold during playback to avoid the Chrome feedback
       // loop where React's async re-render causes constant backward seeks.
-      const seekThreshold = isPlaying ? 1.0 : 0.2;
+      // Read via ref so that toggling isPlaying doesn't itself trigger a seek.
+      const seekThreshold = isPlayingRef.current ? 1.0 : 0.2;
       if (video && Math.abs(video.currentTime - targetTime) > seekThreshold) {
         video.currentTime = targetTime;
       }
     });
-  }, [currentTime, videosInfo, isPlaying]);
+  }, [currentTime, videosInfo]);
 
   // Handle time update
   const handleTimeUpdate = (e: React.SyntheticEvent<HTMLVideoElement>) => {

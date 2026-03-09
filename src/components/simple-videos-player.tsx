@@ -28,7 +28,9 @@ export const SimpleVideosPlayer = ({
   const [enlargedVideo, setEnlargedVideo] = React.useState<string | null>(null);
   const [showHiddenMenu, setShowHiddenMenu] = React.useState(false);
   const [videosReady, setVideosReady] = React.useState(false);
-  
+  const isPlayingRef = useRef(isPlaying);
+  useEffect(() => { isPlayingRef.current = isPlaying; }, [isPlaying]);
+
   const firstVisibleIdx = videosInfo.findIndex(
     (video) => !hiddenVideos.includes(video.filename)
   );
@@ -150,13 +152,15 @@ export const SimpleVideosPlayer = ({
         // re-render sees the video has already advanced past the stale
         // targetTime and keeps seeking it backwards. When paused, use the
         // tighter 0.2s threshold for responsive scrubbing.
-        const seekThreshold = isPlaying ? 1.0 : 0.2;
+        // Read via ref so that toggling isPlaying doesn't itself trigger a
+        // seek (which added ~1s latency to pause/unpause through the proxy).
+        const seekThreshold = isPlayingRef.current ? 1.0 : 0.2;
         if (diff > seekThreshold) {
           video.currentTime = targetTime;
         }
       }
     });
-  }, [currentTime, videosInfo, videosReady, hiddenVideos, isPlaying]);
+  }, [currentTime, videosInfo, videosReady, hiddenVideos]);
 
   // Handle time update from first visible video
   const handleTimeUpdate = (e: React.SyntheticEvent<HTMLVideoElement>) => {
