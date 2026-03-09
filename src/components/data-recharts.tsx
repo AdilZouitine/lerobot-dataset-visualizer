@@ -25,7 +25,7 @@ const SERIES_NAME_DELIMITER = " | ";
 export const DataRecharts = React.memo(
   ({ data, onChartsReady }: DataGraphProps) => {
     const { subscribe } = useTimeControl();
-    // Throttle chart cursor updates to ~10 fps during fast scrubbing so
+    // Throttle chart cursor updates to ~30 fps during fast scrubbing so
     // Recharts SVG re-renders don't bog down the UI.
     // IMPORTANT: always snap to the exact final position after scrubbing
     // stops via a settle timer — so pausing on a specific timestep always
@@ -38,18 +38,18 @@ export const DataRecharts = React.memo(
       return subscribe((t) => {
         latestTimeRef.current = t;
 
-        // Throttled update for smooth scrubbing
+        // Throttled update — at most one chart re-render per ~33 ms (≈30 fps)
         const now = Date.now();
-        if (now - lastChartUpdateRef.current >= 100) {
+        if (now - lastChartUpdateRef.current >= 33) {
           lastChartUpdateRef.current = now;
           setDisplayTime(t);
         }
 
-        // Settle: always show the exact position 150 ms after movement stops
+        // Settle: always show the exact position 100 ms after movement stops
         if (settleTimerRef.current) clearTimeout(settleTimerRef.current);
         settleTimerRef.current = setTimeout(() => {
           setDisplayTime(latestTimeRef.current);
-        }, 150);
+        }, 100);
       });
     }, [subscribe]);
 

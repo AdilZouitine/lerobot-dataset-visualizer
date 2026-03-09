@@ -42,8 +42,14 @@ export const SimpleVideosPlayer = React.memo(function SimpleVideosPlayer({
 
   // Handle videos ready
   useEffect(() => {
+    // Simple counter: increments on every loadeddata / canplaythrough event.
+    // For segmented episodes (segmentStart > 0), the seeking to segmentStart
+    // triggers a second loadeddata on the first camera that has already loaded.
+    // This double-fire is intentional — it lets readyCount reach videosInfo.length
+    // even before a slow camera (e.g. a large non-faststart MP4) finishes, so the
+    // loading modal clears as soon as the fastest camera has seeked successfully.
     let readyCount = 0;
-    
+
     const checkReady = () => {
       readyCount++;
       if (readyCount === videosInfo.length && onVideosReady) {
@@ -53,65 +59,66 @@ export const SimpleVideosPlayer = React.memo(function SimpleVideosPlayer({
       }
     };
 
+    // Capture cleanups in the closure so each effect run removes exactly the
+    // listeners it added, even across React Strict-Mode double-invocation.
+    const cleanups: (() => void)[] = [];
+
     videoRefs.current.forEach((video, index) => {
-      if (video) {
-        const info = videosInfo[index];
-        
-        // Setup segment boundaries
-        if (info.isSegmented) {
-          const handleTimeUpdate = () => {
-            const segmentEnd = info.segmentEnd || video.duration;
-            const segmentStart = info.segmentStart || 0;
-            
-            if (video.currentTime >= segmentEnd - 0.05) {
-              video.currentTime = segmentStart;
-              // Don't call setCurrentTime(0) here — the React onTimeUpdate
-              // handler will pick up the new position naturally, and calling
-              // setCurrentTime causes a state update that triggers the sync
-              // effect to seek all other videos, creating a feedback loop.
-            }
-          };
-          
-          const handleLoadedData = () => {
-            video.currentTime = info.segmentStart || 0;
-            checkReady();
-          };
-          
-          video.addEventListener('timeupdate', handleTimeUpdate);
-          video.addEventListener('loadeddata', handleLoadedData);
-          
-          // Store cleanup
-          (video as any)._segmentHandlers = () => {
-            video.removeEventListener('timeupdate', handleTimeUpdate);
-            video.removeEventListener('loadeddata', handleLoadedData);
-          };
+      if (!video) return;
+      const info = videosInfo[index];
+
+      if (info.isSegmented) {
+        const segmentStart = info.segmentStart || 0;
+
+        const handleTimeUpdate = () => {
+          const segmentEnd = info.segmentEnd || video.duration;
+          if (video.currentTime >= segmentEnd - 0.05) {
+            video.currentTime = segmentStart;
+            // Don't call setCurrentTime here — the React onTimeUpdate handler
+            // updates the global time, and calling setCurrentTime would trigger
+            // the sync effect to seek all other videos, creating a feedback loop.
+          }
+        };
+
+        const handleLoadedData = () => {
+          video.currentTime = segmentStart;
+          checkReady();
+        };
+
+        video.addEventListener('timeupdate', handleTimeUpdate);
+        cleanups.push(() => video.removeEventListener('timeupdate', handleTimeUpdate));
+
+        if (video.readyState >= 2) {
+          // Video already has frame data. Happens when:
+          //  a) navigating between episodes that share the same underlying file
+          //     (same proxy URL → browser never reloads → loadeddata never fires)
+          //  b) React Strict-Mode double-invokes effects; a fast camera may have
+          //     already fired loadeddata during the first run.
+          handleLoadedData();
         } else {
-          // For non-segmented videos, handle end of video
-          const handleEnded = () => {
-            video.currentTime = 0;
-            if (index === firstVisibleIdx) {
-              setCurrentTime(0);
-            }
-          };
-          
-          video.addEventListener('ended', handleEnded);
-          video.addEventListener('canplaythrough', checkReady, { once: true });
-          
-          // Store cleanup
-          (video as any)._segmentHandlers = () => {
-            video.removeEventListener('ended', handleEnded);
-          };
+          video.addEventListener('loadeddata', handleLoadedData);
+          cleanups.push(() => video.removeEventListener('loadeddata', handleLoadedData));
+        }
+      } else {
+        const handleEnded = () => {
+          video.currentTime = 0;
+          if (index === firstVisibleIdx) setCurrentTime(0);
+        };
+        const handleCanPlayThrough = () => checkReady();
+
+        video.addEventListener('ended', handleEnded);
+        cleanups.push(() => video.removeEventListener('ended', handleEnded));
+
+        if (video.readyState >= 3) {
+          checkReady();
+        } else {
+          video.addEventListener('canplaythrough', handleCanPlayThrough, { once: true });
+          cleanups.push(() => video.removeEventListener('canplaythrough', handleCanPlayThrough));
         }
       }
     });
 
-    return () => {
-      videoRefs.current.forEach((video) => {
-        if (video && (video as any)._segmentHandlers) {
-          (video as any)._segmentHandlers();
-        }
-      });
-    };
+    return () => cleanups.forEach((fn) => fn());
   }, [videosInfo, onVideosReady, setIsPlaying, firstVisibleIdx, setCurrentTime]);
 
   // Handle play/pause
