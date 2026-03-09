@@ -13,7 +13,7 @@ interface SidebarProps {
   nextPage: () => void;
 }
 
-const Sidebar: React.FC<SidebarProps> = ({
+const Sidebar: React.FC<SidebarProps> = React.memo(({
   datasetInfo,
   paginatedEpisodes,
   episodeId,
@@ -114,6 +114,6 @@ const Sidebar: React.FC<SidebarProps> = ({
       </button>
     </div>
   );
-};
+});
 
 export default Sidebar;

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { useTime } from "../context/time-context";
+import { useTimeControl } from "../context/time-context";
 import { FaExpand, FaCompress, FaTimes, FaEye } from "react-icons/fa";
 
 type VideoInfo = {
@@ -22,8 +22,10 @@ export const VideosPlayer = ({
   videosInfo,
   onVideosReady,
 }: VideoPlayerProps) => {
-  const { currentTime, setCurrentTime, isPlaying, setIsPlaying } = useTime();
+  const { subscribe, setCurrentTime, isPlaying, setIsPlaying } = useTimeControl();
   const videoRefs = useRef<HTMLVideoElement[]>([]);
+  const isPlayingRef = useRef(isPlaying);
+  useEffect(() => { isPlayingRef.current = isPlaying; }, [isPlaying]);
   // Hidden/enlarged state and hidden menu
   const [hiddenVideos, setHiddenVideos] = useState<string[]>([]);
   // Find the index of the first visible (not hidden) video
@@ -146,29 +148,28 @@ export const VideosPlayer = ({
     }
   }, [hiddenVideos, showHiddenMenu, enlargedVideo]);
 
-  // Sync video times (with segment awareness)
+  // Sync video times via subscribe — no React re-renders.
   useEffect(() => {
-    videoRefs.current.forEach((video, index) => {
-      if (video && Math.abs(video.currentTime - currentTime) > 0.2) {
+    return subscribe((t) => {
+      videoRefs.current.forEach((video, index) => {
         const videoInfo = videosInfo[index];
-        
+        let targetTime = t;
+
         if (videoInfo?.isSegmented) {
-          // For segmented videos, map the global time to segment time
           const segmentStart = videoInfo.segmentStart || 0;
           const segmentDuration = videoInfo.segmentDuration || 0;
-          
           if (segmentDuration > 0) {
-            // Map currentTime (0 to segmentDuration) to video time (segmentStart to segmentEnd)
-            const segmentTime = segmentStart + currentTime;
-            video.currentTime = segmentTime;
+            targetTime = segmentStart + t;
           }
-        } else {
-          // For non-segmented videos, use direct time mapping
-          video.currentTime = currentTime;
         }
-      }
+
+        const seekThreshold = isPlayingRef.current ? 1.0 : 0.05;
+        if (video && Math.abs(video.currentTime - targetTime) > seekThreshold) {
+          video.currentTime = targetTime;
+        }
+      });
     });
-  }, [currentTime, videosInfo]);
+  }, [subscribe, videosInfo]);
 
   // Handle time update
   const handleTimeUpdate = (e: React.SyntheticEvent<HTMLVideoElement>) => {

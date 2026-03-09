@@ -33,10 +33,12 @@ export async function getDatasetInfo(repoId: string): Promise<DatasetInfo> {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 10000); // 10 second timeout
     
+    const hfToken = process.env.HF_TOKEN;
     const response = await fetch(testUrl, { 
       method: "GET",
       cache: "no-store",
-      signal: controller.signal
+      signal: controller.signal,
+      headers: hfToken ? { Authorization: `Bearer ${hfToken}` } : {},
     });
     
     clearTimeout(timeoutId);
@@ -102,5 +104,17 @@ export async function getDatasetVersion(repoId: string): Promise<string> {
 
 export function buildVersionedUrl(repoId: string, version: string, path: string): string {
   return `${DATASET_URL}/${repoId}/resolve/main/${path}`;
+}
+
+/**
+ * Builds a URL for a video file. When HF_TOKEN is set the URL is routed
+ * through the local proxy so the browser can access private datasets.
+ */
+export function buildVideoUrl(repoId: string, version: string, path: string): string {
+  const directUrl = buildVersionedUrl(repoId, version, path);
+  if (process.env.HF_TOKEN) {
+    return `/api/video-proxy?url=${encodeURIComponent(directUrl)}`;
+  }
+  return directUrl;
 }
 
