@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef } from "react";
-import { useTime } from "../context/time-context";
+import { useTimeControl } from "../context/time-context";
 import { FaExpand, FaCompress, FaTimes, FaEye } from "react-icons/fa";
 
 type VideoInfo = {
@@ -18,11 +18,11 @@ type VideoPlayerProps = {
   onVideosReady?: () => void;
 };
 
-export const SimpleVideosPlayer = ({
+export const SimpleVideosPlayer = React.memo(function SimpleVideosPlayer({
   videosInfo,
   onVideosReady,
-}: VideoPlayerProps) => {
-  const { currentTime, setCurrentTime, isPlaying, setIsPlaying } = useTime();
+}: VideoPlayerProps) {
+  const { subscribe, setCurrentTime, isPlaying, setIsPlaying } = useTimeControl();
   const videoRefs = useRef<(HTMLVideoElement | null)[]>([]);
   const [hiddenVideos, setHiddenVideos] = React.useState<string[]>([]);
   const [enlargedVideo, setEnlargedVideo] = React.useState<string | null>(null);
@@ -133,34 +133,30 @@ export const SimpleVideosPlayer = ({
     });
   }, [isPlaying, videosReady, hiddenVideos, videosInfo]);
 
-  // Sync video times
+  // Sync video times via subscribe — fires on every setCurrentTime call but
+  // does NOT cause React re-renders, eliminating the main source of UI lag.
   useEffect(() => {
     if (!videosReady) return;
-    
-    videoRefs.current.forEach((video, index) => {
-      if (video && !hiddenVideos.includes(videosInfo[index].filename)) {
-        const info = videosInfo[index];
-        let targetTime = currentTime;
-        
-        if (info.isSegmented) {
-          targetTime = (info.segmentStart || 0) + currentTime;
+
+    return subscribe((t) => {
+      videoRefs.current.forEach((video, index) => {
+        if (video && !hiddenVideos.includes(videosInfo[index].filename)) {
+          const info = videosInfo[index];
+          let targetTime = t;
+
+          if (info.isSegmented) {
+            targetTime = (info.segmentStart || 0) + t;
+          }
+
+          const diff = Math.abs(video.currentTime - targetTime);
+          const seekThreshold = isPlayingRef.current ? 1.0 : 0.2;
+          if (diff > seekThreshold) {
+            video.currentTime = targetTime;
+          }
         }
-        
-        const diff = Math.abs(video.currentTime - targetTime);
-        // During playback don't seek unless wildly out of sync (>1s) — a tight
-        // threshold creates a feedback loop in Chrome where React's async
-        // re-render sees the video has already advanced past the stale
-        // targetTime and keeps seeking it backwards. When paused, use the
-        // tighter 0.2s threshold for responsive scrubbing.
-        // Read via ref so that toggling isPlaying doesn't itself trigger a
-        // seek (which added ~1s latency to pause/unpause through the proxy).
-        const seekThreshold = isPlayingRef.current ? 1.0 : 0.2;
-        if (diff > seekThreshold) {
-          video.currentTime = targetTime;
-        }
-      }
+      });
     });
-  }, [currentTime, videosInfo, videosReady, hiddenVideos]);
+  }, [subscribe, videosInfo, videosReady, hiddenVideos]);
 
   // Handle time update from first visible video
   const handleTimeUpdate = (e: React.SyntheticEvent<HTMLVideoElement>) => {
@@ -276,6 +272,6 @@ export const SimpleVideosPlayer = ({
       </div>
     </>
   );
-};
+});
 
 export default SimpleVideosPlayer;

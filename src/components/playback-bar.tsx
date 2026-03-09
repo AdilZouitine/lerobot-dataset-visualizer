@@ -1,5 +1,7 @@
+"use client";
+
 import React from "react";
-import { useTime } from "../context/time-context";
+import { useTimeControl } from "../context/time-context";
 import {
   FaPlay,
   FaPause,
@@ -10,31 +12,38 @@ import {
   FaArrowUp,
 } from "react-icons/fa";
 
-import { debounce } from "@/utils/debounce";
-
+// PlaybackBar uses useTimeControl (stable context) so it never re-renders due
+// to time updates. The slider position and time display are updated
+// imperatively via the subscribe callback.
 const PlaybackBar: React.FC = () => {
-  const { duration, isPlaying, setIsPlaying, currentTime, setCurrentTime } =
-    useTime();
+  const { duration, isPlaying, setIsPlaying, setCurrentTime, subscribe } =
+    useTimeControl();
 
+  const sliderRef = React.useRef<HTMLInputElement>(null);
+  const timeDisplayRef = React.useRef<HTMLSpanElement>(null);
   const sliderActiveRef = React.useRef(false);
   const wasPlayingRef = React.useRef(false);
-  const [sliderValue, setSliderValue] = React.useState(currentTime);
+  // Track current time locally for scrubbing without React state
+  const currentTimeRef = React.useRef(0);
 
-  // Only update sliderValue from context if not dragging
+  // Imperatively update the slider and time display on every time update.
+  // No React state → no re-renders during playback.
   React.useEffect(() => {
-    if (!sliderActiveRef.current) {
-      setSliderValue(currentTime);
-    }
-  }, [currentTime]);
-
-  const updateTime = debounce((t: number) => {
-    setCurrentTime(t);
-  }, 200);
+    return subscribe((t) => {
+      currentTimeRef.current = t;
+      if (sliderRef.current && !sliderActiveRef.current) {
+        sliderRef.current.value = String(t);
+      }
+      if (timeDisplayRef.current) {
+        timeDisplayRef.current.textContent = `${Math.floor(t)} / ${Math.floor(duration)}`;
+      }
+    });
+  }, [subscribe, duration]);
 
   const handleSliderChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const t = Number(e.target.value);
-    setSliderValue(t);
-    updateTime(t);
+    currentTimeRef.current = t;
+    setCurrentTime(t);
   };
 
   const handleSliderMouseDown = () => {
@@ -45,18 +54,17 @@ const PlaybackBar: React.FC = () => {
 
   const handleSliderMouseUp = () => {
     sliderActiveRef.current = false;
-    setCurrentTime(sliderValue); // Snap to final value
+    setCurrentTime(currentTimeRef.current);
     if (wasPlayingRef.current) {
       setIsPlaying(true);
     }
-    // If it was paused before, keep it paused
   };
 
   return (
     <div className="flex items-center gap-4 w-full max-w-4xl mx-auto sticky bottom-0 bg-slate-900/95 px-4 py-3 rounded-3xl mt-auto">
       <button
         title="Jump backward 5 seconds"
-        onClick={() => setCurrentTime(Math.max(0, currentTime - 5))}
+        onClick={() => setCurrentTime(Math.max(0, currentTimeRef.current - 5))}
         className="text-2xl hidden md:block"
       >
         <FaBackward size={24} />
@@ -79,7 +87,7 @@ const PlaybackBar: React.FC = () => {
       </button>
       <button
         title="Jump forward 5 seconds"
-        onClick={() => setCurrentTime(Math.min(duration, currentTime + 5))}
+        onClick={() => setCurrentTime(Math.min(duration, currentTimeRef.current + 5))}
         className="text-2xl hidden md:block"
       >
         <FaForward size={24} />
@@ -92,11 +100,12 @@ const PlaybackBar: React.FC = () => {
         <FaUndoAlt size={24} />
       </button>
       <input
+        ref={sliderRef}
         type="range"
         min={0}
         max={duration}
         step={0.01}
-        value={sliderValue}
+        defaultValue={0}
         onChange={handleSliderChange}
         onMouseDown={handleSliderMouseDown}
         onMouseUp={handleSliderMouseUp}
@@ -105,8 +114,11 @@ const PlaybackBar: React.FC = () => {
         className="flex-1 mx-2 accent-orange-500 focus:outline-none focus:ring-0"
         aria-label="Seek video"
       />
-      <span className="w-16 text-right tabular-nums text-xs text-slate-200 shrink-0">
-        {Math.floor(sliderValue)} / {Math.floor(duration)}
+      <span
+        ref={timeDisplayRef}
+        className="w-16 text-right tabular-nums text-xs text-slate-200 shrink-0"
+      >
+        0 / {Math.floor(duration)}
       </span>
 
       <div className="text-xs text-slate-300 select-none ml-8 flex-col gap-y-0.5 hidden md:flex">

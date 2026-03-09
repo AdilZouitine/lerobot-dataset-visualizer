@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { useTime } from "../context/time-context";
+import { useEffect, useRef, useState } from "react";
+import { useTimeControl } from "../context/time-context";
 import {
   LineChart,
   Line,
@@ -24,6 +24,22 @@ const SERIES_NAME_DELIMITER = " | ";
 
 export const DataRecharts = React.memo(
   ({ data, onChartsReady }: DataGraphProps) => {
+    const { subscribe } = useTimeControl();
+    // Throttle chart cursor updates to ~10 fps — charts don't need to redraw
+    // at the full 30 fps timeupdate rate, and doing so was the main source of
+    // UI lag (each SingleDataGraph re-renders Recharts SVG paths).
+    const [displayTime, setDisplayTime] = useState(0);
+    const lastChartUpdateRef = useRef(0);
+    useEffect(() => {
+      return subscribe((t) => {
+        const now = Date.now();
+        if (now - lastChartUpdateRef.current >= 100) {
+          lastChartUpdateRef.current = now;
+          setDisplayTime(t);
+        }
+      });
+    }, [subscribe]);
+
     // Shared hoveredTime for all graphs
     const [hoveredTime, setHoveredTime] = useState<number | null>(null);
 
@@ -41,6 +57,7 @@ export const DataRecharts = React.memo(
           <SingleDataGraph
             key={idx}
             data={group}
+            currentTime={displayTime}
             hoveredTime={hoveredTime}
             setHoveredTime={setHoveredTime}
           />
@@ -54,14 +71,16 @@ export const DataRecharts = React.memo(
 const SingleDataGraph = React.memo(
   ({
     data,
+    currentTime,
     hoveredTime,
     setHoveredTime,
   }: {
     data: Array<Record<string, number>>;
+    currentTime: number;
     hoveredTime: number | null;
     setHoveredTime: (t: number | null) => void;
   }) => {
-    const { currentTime, setCurrentTime } = useTime();
+    const { setCurrentTime } = useTimeControl();
     function flattenRow(row: Record<string, any>, prefix = ""): Record<string, number> {
       const result: Record<string, number> = {};
       for (const [key, value] of Object.entries(row)) {

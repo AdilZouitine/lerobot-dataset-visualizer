@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { useTime } from "../context/time-context";
+import { useTimeControl } from "../context/time-context";
 import { FaExpand, FaCompress, FaTimes, FaEye } from "react-icons/fa";
 
 type VideoInfo = {
@@ -22,7 +22,7 @@ export const VideosPlayer = ({
   videosInfo,
   onVideosReady,
 }: VideoPlayerProps) => {
-  const { currentTime, setCurrentTime, isPlaying, setIsPlaying } = useTime();
+  const { subscribe, setCurrentTime, isPlaying, setIsPlaying } = useTimeControl();
   const videoRefs = useRef<HTMLVideoElement[]>([]);
   const isPlayingRef = useRef(isPlaying);
   useEffect(() => { isPlayingRef.current = isPlaying; }, [isPlaying]);
@@ -148,29 +148,28 @@ export const VideosPlayer = ({
     }
   }, [hiddenVideos, showHiddenMenu, enlargedVideo]);
 
-  // Sync video times (with segment awareness)
+  // Sync video times via subscribe — no React re-renders.
   useEffect(() => {
-    videoRefs.current.forEach((video, index) => {
-      const videoInfo = videosInfo[index];
-      let targetTime = currentTime;
+    return subscribe((t) => {
+      videoRefs.current.forEach((video, index) => {
+        const videoInfo = videosInfo[index];
+        let targetTime = t;
 
-      if (videoInfo?.isSegmented) {
-        const segmentStart = videoInfo.segmentStart || 0;
-        const segmentDuration = videoInfo.segmentDuration || 0;
-        if (segmentDuration > 0) {
-          targetTime = segmentStart + currentTime;
+        if (videoInfo?.isSegmented) {
+          const segmentStart = videoInfo.segmentStart || 0;
+          const segmentDuration = videoInfo.segmentDuration || 0;
+          if (segmentDuration > 0) {
+            targetTime = segmentStart + t;
+          }
         }
-      }
 
-      // Use a loose threshold during playback to avoid the Chrome feedback
-      // loop where React's async re-render causes constant backward seeks.
-      // Read via ref so that toggling isPlaying doesn't itself trigger a seek.
-      const seekThreshold = isPlayingRef.current ? 1.0 : 0.2;
-      if (video && Math.abs(video.currentTime - targetTime) > seekThreshold) {
-        video.currentTime = targetTime;
-      }
+        const seekThreshold = isPlayingRef.current ? 1.0 : 0.2;
+        if (video && Math.abs(video.currentTime - targetTime) > seekThreshold) {
+          video.currentTime = targetTime;
+        }
+      });
     });
-  }, [currentTime, videosInfo]);
+  }, [subscribe, videosInfo]);
 
   // Handle time update
   const handleTimeUpdate = (e: React.SyntheticEvent<HTMLVideoElement>) => {
