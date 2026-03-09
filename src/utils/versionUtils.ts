@@ -106,3 +106,15 @@ export function buildVersionedUrl(repoId: string, version: string, path: string)
   return `${DATASET_URL}/${repoId}/resolve/main/${path}`;
 }
 
+/**
+ * Builds a URL for a video file. When HF_TOKEN is set the URL is routed
+ * through the local proxy so the browser can access private datasets.
+ */
+export function buildVideoUrl(repoId: string, version: string, path: string): string {
+  const directUrl = buildVersionedUrl(repoId, version, path);
+  if (process.env.HF_TOKEN) {
+    return `/api/video-proxy?url=${encodeURIComponent(directUrl)}`;
+  }
+  return directUrl;
+}
+
