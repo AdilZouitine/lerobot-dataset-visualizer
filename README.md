@@ -102,16 +102,21 @@ The container is hardened beyond Docker's defaults:
 |---------|--------|
 | Non-root user (`app`) | Process cannot write outside `/app` or install software |
 | `read_only: true` | Container filesystem is immutable at runtime |
-| `tmpfs: /tmp` | Only `/tmp` is writable (required by Next.js) |
+| Named volume `nextjs-cache` → `/app/.next/cache` | Only location Next.js is allowed to write to at runtime; persists across restarts |
+| `tmpfs: /tmp` | `/tmp` is writable in memory only (required by Next.js) |
 | `cap_drop: ALL` | All Linux capabilities removed (no `chown`, `bind` to low ports, etc.) |
 | `no-new-privileges` | Process cannot escalate via setuid binaries |
 | `mem_limit: 512m` | Caps memory to prevent resource exhaustion |
 | `HF_TOKEN` via env | Token never written to the image layer or filesystem |
 
+> **Note on dataset caching:** the app streams parquet files and video directly from HuggingFace on every request — there is no local dataset cache today. The `nextjs-cache` volume only persists Next.js's internal route-compilation and fetch-cache metadata, which speeds up cold starts after a container restart.
+
 ### Running without Compose (plain Docker)
 
 ```bash
 docker build -t lerobot-viewer .
+
+docker volume create lerobot-nextjs-cache
 
 docker run -d \
   --name lerobot-viewer \
@@ -119,6 +124,7 @@ docker run -d \
   -p 3000:3000 \
   -e HF_TOKEN=hf_xxxxxxxxxxxxxxxxxxxx \
   --read-only \
+  --mount type=volume,src=lerobot-nextjs-cache,dst=/app/.next/cache \
   --tmpfs /tmp \
   --cap-drop ALL \
   --security-opt no-new-privileges \
