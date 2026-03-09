@@ -7,7 +7,7 @@ import {
   readParquetAsObjects,
 } from "@/utils/parquetUtils";
 import { pick } from "@/utils/pick";
-import { getDatasetVersion, buildVersionedUrl } from "@/utils/versionUtils";
+import { getDatasetVersion, buildVersionedUrl, buildVideoUrl } from "@/utils/versionUtils";
 
 const SERIES_NAME_DELIMITER = " | ";
 
@@ -80,7 +80,7 @@ export async function getAdjacentEpisodesVideoInfo(
                 });
                 return {
                   filename: key,
-                  url: buildVersionedUrl(repoId, version, videoPath),
+                  url: buildVideoUrl(repoId, version, videoPath),
                 };
               });
           }
@@ -140,7 +140,7 @@ async function getEpisodeDataV2(
       });
       return {
         filename: key,
-        url: buildVersionedUrl(repoId, version, videoPath),
+        url: buildVideoUrl(repoId, version, videoPath),
       };
     });
 
@@ -240,7 +240,8 @@ async function getEpisodeDataV2(
   if (!task && allData.length > 0) {
     try {
       const tasksUrl = buildVersionedUrl(repoId, version, "meta/tasks.jsonl");
-      const tasksResponse = await fetch(tasksUrl);
+      const hfToken = process.env.HF_TOKEN;
+      const tasksResponse = await fetch(tasksUrl, hfToken ? { headers: { Authorization: `Bearer ${hfToken}` } } : {});
       
       if (tasksResponse.ok) {
         const tasksText = await tasksResponse.text();
@@ -914,7 +915,7 @@ function extractVideoInfoV3WithSegmentation(
     }
     
     const videoPath = `videos/${videoKey}/chunk-${chunkIndex.toString().padStart(3, "0")}/file-${fileIndex.toString().padStart(3, "0")}.mp4`;
-    const fullUrl = buildVersionedUrl(repoId, version, videoPath);
+    const fullUrl = buildVideoUrl(repoId, version, videoPath);
     
     return {
       filename: videoKey,
