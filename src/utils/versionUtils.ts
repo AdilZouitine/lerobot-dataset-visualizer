@@ -33,10 +33,12 @@ export async function getDatasetInfo(repoId: string): Promise<DatasetInfo> {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 10000); // 10 second timeout
     
+    const hfToken = process.env.HF_TOKEN;
     const response = await fetch(testUrl, { 
       method: "GET",
       cache: "no-store",
-      signal: controller.signal
+      signal: controller.signal,
+      headers: hfToken ? { Authorization: `Bearer ${hfToken}` } : {},
     });
     
     clearTimeout(timeoutId);
