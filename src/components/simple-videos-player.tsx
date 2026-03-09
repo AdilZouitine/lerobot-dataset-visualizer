@@ -63,10 +63,10 @@ export const SimpleVideosPlayer = ({
             
             if (video.currentTime >= segmentEnd - 0.05) {
               video.currentTime = segmentStart;
-              // Also update the global time to reset to start
-              if (index === firstVisibleIdx) {
-                setCurrentTime(0);
-              }
+              // Don't call setCurrentTime(0) here — the React onTimeUpdate
+              // handler will pick up the new position naturally, and calling
+              // setCurrentTime causes a state update that triggers the sync
+              // effect to seek all other videos, creating a feedback loop.
             }
           };
           
@@ -144,12 +144,19 @@ export const SimpleVideosPlayer = ({
           targetTime = (info.segmentStart || 0) + currentTime;
         }
         
-        if (Math.abs(video.currentTime - targetTime) > 0.2) {
+        const diff = Math.abs(video.currentTime - targetTime);
+        // During playback don't seek unless wildly out of sync (>1s) — a tight
+        // threshold creates a feedback loop in Chrome where React's async
+        // re-render sees the video has already advanced past the stale
+        // targetTime and keeps seeking it backwards. When paused, use the
+        // tighter 0.2s threshold for responsive scrubbing.
+        const seekThreshold = isPlaying ? 1.0 : 0.2;
+        if (diff > seekThreshold) {
           video.currentTime = targetTime;
         }
       }
     });
-  }, [currentTime, videosInfo, videosReady, hiddenVideos]);
+  }, [currentTime, videosInfo, videosReady, hiddenVideos, isPlaying]);
 
   // Handle time update from first visible video
   const handleTimeUpdate = (e: React.SyntheticEvent<HTMLVideoElement>) => {

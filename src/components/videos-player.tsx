@@ -149,26 +149,25 @@ export const VideosPlayer = ({
   // Sync video times (with segment awareness)
   useEffect(() => {
     videoRefs.current.forEach((video, index) => {
-      if (video && Math.abs(video.currentTime - currentTime) > 0.2) {
-        const videoInfo = videosInfo[index];
-        
-        if (videoInfo?.isSegmented) {
-          // For segmented videos, map the global time to segment time
-          const segmentStart = videoInfo.segmentStart || 0;
-          const segmentDuration = videoInfo.segmentDuration || 0;
-          
-          if (segmentDuration > 0) {
-            // Map currentTime (0 to segmentDuration) to video time (segmentStart to segmentEnd)
-            const segmentTime = segmentStart + currentTime;
-            video.currentTime = segmentTime;
-          }
-        } else {
-          // For non-segmented videos, use direct time mapping
-          video.currentTime = currentTime;
+      const videoInfo = videosInfo[index];
+      let targetTime = currentTime;
+
+      if (videoInfo?.isSegmented) {
+        const segmentStart = videoInfo.segmentStart || 0;
+        const segmentDuration = videoInfo.segmentDuration || 0;
+        if (segmentDuration > 0) {
+          targetTime = segmentStart + currentTime;
         }
       }
+
+      // Use a loose threshold during playback to avoid the Chrome feedback
+      // loop where React's async re-render causes constant backward seeks.
+      const seekThreshold = isPlaying ? 1.0 : 0.2;
+      if (video && Math.abs(video.currentTime - targetTime) > seekThreshold) {
+        video.currentTime = targetTime;
+      }
     });
-  }, [currentTime, videosInfo]);
+  }, [currentTime, videosInfo, isPlaying]);
 
   // Handle time update
   const handleTimeUpdate = (e: React.SyntheticEvent<HTMLVideoElement>) => {
