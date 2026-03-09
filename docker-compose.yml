@@ -1,0 +1,22 @@
+services:
+  lerobot-viewer:
+    build: .
+    image: lerobot-viewer:latest
+    container_name: lerobot-viewer
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      # Supply your HuggingFace token for private dataset access.
+      # Set it in a .env file next to this compose file (never commit .env).
+      - HF_TOKEN=${HF_TOKEN:-}
+    # ── Hardened runtime ────────────────────────────────────────────────────
+    read_only: true           # container filesystem is immutable
+    tmpfs:
+      - /tmp                  # only /tmp is writable (Next.js needs it)
+    cap_drop:
+      - ALL                   # drop every Linux capability
+    security_opt:
+      - no-new-privileges:true  # process cannot escalate privileges
+    mem_limit: 512m
+    cpus: "2"
