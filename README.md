@@ -111,6 +111,26 @@ The container is hardened beyond Docker's defaults:
 
 > **Note on dataset caching:** the app streams parquet files and video directly from HuggingFace on every request — there is no local dataset cache today. The `nextjs-cache` volume only persists Next.js's internal route-compilation and fetch-cache metadata, which speeds up cold starts after a container restart.
 
+### Potential future evolution: server-side dataset cache
+
+All HuggingFace content is fetched live on every request. For self-hosted deployments on a local network, adding a server-side disk cache would meaningfully reduce latency and HuggingFace bandwidth:
+
+**Parquet / metadata files** (lower effort, ~a few hours)
+
+The app funnels all parquet fetches through a single utility function (`src/utils/parquetUtils.ts`), so caching can be added in one place. The approach:
+- On first fetch, download the file and write it to a cache volume alongside its `ETag`
+- On subsequent fetches, send a conditional `GET` with `If-None-Match: <etag>` — HuggingFace returns `304 Not Modified` (no body, cheap) if nothing changed, or a fresh `200` if it has
+- Serve from disk on `304`, overwrite cache on `200`
+
+**Video files** (higher effort, ~a day or two)
+
+Videos are already proxied through `/api/video-proxy`. The proxy can be extended to cache files to disk and serve byte-range requests (`Range:` headers) locally, which would make scrubbing much faster. The main complexities are:
+- **Write-through streaming**: the first request should be proxied from HuggingFace and written to disk simultaneously, so the user doesn't wait for a full download before playback starts
+- **Stampede protection**: a per-URL in-flight dedup map to avoid multiple parallel downloads of the same file
+- **LRU eviction**: video files can be hundreds of MB each; a configurable `VIDEO_CACHE_MAX_GB` cap with eviction of least-recently-used files is needed to prevent filling the disk
+
+In Docker, both caches would be mounted as additional named volumes so they survive container restarts.
+
 ### Running without Compose (plain Docker)
 
 ```bash
