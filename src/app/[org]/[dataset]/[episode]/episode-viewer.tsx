@@ -65,11 +65,12 @@ function EpisodeViewerInner({ data, org, dataset }: { data: any; org?: string; d
   // Use context for time sync
   const { currentTime, setCurrentTime, setIsPlaying, isPlaying, subscribe, duration } = useTime();
 
-  // Keep a ref to the latest time so keyboard handlers don't go stale without
-  // requiring currentTime in their useEffect dependency array (which would
-  // force re-registering the listener on every frame).
+  // Keep refs to the latest time and play-state so keyboard handlers never
+  // go stale without needing those values in the useEffect dep array.
   const latestTimeRef = useRef(0);
   useEffect(() => subscribe((t) => { latestTimeRef.current = t; }), [subscribe]);
+  const isPlayingRef = useRef(isPlaying);
+  useEffect(() => { isPlayingRef.current = isPlaying; }, [isPlaying]);
 
   // Pagination state
   const pageSize = 100;
@@ -164,7 +165,9 @@ function EpisodeViewerInner({ data, org, dataset }: { data: any; org?: string; d
     } else if (key === "ArrowLeft" || key === "ArrowRight") {
       e.preventDefault();
       const fps = datasetInfo?.fps || 30;
-      const step = 1 / fps;
+      // Paused → 1 frame precision; playing → 10 frames to stay ahead of playback
+      const frames = isPlayingRef.current ? 10 : 1;
+      const step = frames / fps;
       const newTime =
         key === "ArrowLeft"
           ? Math.max(0, latestTimeRef.current - step)
