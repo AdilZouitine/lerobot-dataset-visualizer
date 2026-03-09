@@ -163,7 +163,7 @@ export const VideosPlayer = ({
           }
         }
 
-        const seekThreshold = isPlayingRef.current ? 1.0 : 0.2;
+        const seekThreshold = isPlayingRef.current ? 1.0 : 0.05;
         if (video && Math.abs(video.currentTime - targetTime) > seekThreshold) {
           video.currentTime = targetTime;
         }

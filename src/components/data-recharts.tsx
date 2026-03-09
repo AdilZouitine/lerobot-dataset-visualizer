@@ -25,18 +25,31 @@ const SERIES_NAME_DELIMITER = " | ";
 export const DataRecharts = React.memo(
   ({ data, onChartsReady }: DataGraphProps) => {
     const { subscribe } = useTimeControl();
-    // Throttle chart cursor updates to ~10 fps — charts don't need to redraw
-    // at the full 30 fps timeupdate rate, and doing so was the main source of
-    // UI lag (each SingleDataGraph re-renders Recharts SVG paths).
+    // Throttle chart cursor updates to ~10 fps during fast scrubbing so
+    // Recharts SVG re-renders don't bog down the UI.
+    // IMPORTANT: always snap to the exact final position after scrubbing
+    // stops via a settle timer — so pausing on a specific timestep always
+    // shows the correct data point rather than whatever was last throttled.
     const [displayTime, setDisplayTime] = useState(0);
     const lastChartUpdateRef = useRef(0);
+    const latestTimeRef = useRef(0);
+    const settleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     useEffect(() => {
       return subscribe((t) => {
+        latestTimeRef.current = t;
+
+        // Throttled update for smooth scrubbing
         const now = Date.now();
         if (now - lastChartUpdateRef.current >= 100) {
           lastChartUpdateRef.current = now;
           setDisplayTime(t);
         }
+
+        // Settle: always show the exact position 150 ms after movement stops
+        if (settleTimerRef.current) clearTimeout(settleTimerRef.current);
+        settleTimerRef.current = setTimeout(() => {
+          setDisplayTime(latestTimeRef.current);
+        }, 150);
       });
     }, [subscribe]);
 

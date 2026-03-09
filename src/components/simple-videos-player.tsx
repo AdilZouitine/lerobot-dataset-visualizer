@@ -149,7 +149,9 @@ export const SimpleVideosPlayer = React.memo(function SimpleVideosPlayer({
           }
 
           const diff = Math.abs(video.currentTime - targetTime);
-          const seekThreshold = isPlayingRef.current ? 1.0 : 0.2;
+          // Loose threshold during playback avoids the Chrome feedback loop.
+          // Tight threshold when paused so manual frame-stepping is precise.
+          const seekThreshold = isPlayingRef.current ? 1.0 : 0.05;
           if (diff > seekThreshold) {
             video.currentTime = targetTime;
           }
