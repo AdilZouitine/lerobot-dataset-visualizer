@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { useTime } from "../context/time-context";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useTime, useTimeControl } from "../context/time-context";
 import {
   LineChart,
   Line,
@@ -16,8 +16,6 @@ type DataGraphProps = {
   data: Array<Array<Record<string, number>>>;
   onChartsReady?: () => void;
 };
-
-import React, { useMemo } from "react";
 
 // Use the same delimiter as the data processing
 const SERIES_NAME_DELIMITER = " | ";
@@ -61,7 +59,8 @@ const SingleDataGraph = React.memo(
     hoveredTime: number | null;
     setHoveredTime: (t: number | null) => void;
   }) => {
-    const { currentTime, setCurrentTime } = useTime();
+    const { setCurrentTime } = useTime();
+    const { subscribe } = useTimeControl();
     function flattenRow(row: Record<string, any>, prefix = ""): Record<string, number> {
       const result: Record<string, number> = {};
       for (const [key, value] of Object.entries(row)) {
@@ -128,6 +127,104 @@ const SingleDataGraph = React.memo(
       return chartData.length - 1;
     };
 
+    // ── Imperative cursor ────────────────────────────────────────────────────
+    const containerRef = useRef<HTMLDivElement>(null);
+    const cursorRef = useRef<HTMLDivElement>(null);
+    const plotBoundsRef = useRef({ left: 0, width: 0, top: 0, height: 0 });
+
+    const minTime = useMemo(() => chartData[0]?.timestamp ?? 0, [chartData]);
+    const maxTime = useMemo(() => chartData[chartData.length - 1]?.timestamp ?? 1, [chartData]);
+    const minTimeRef = useRef(minTime);
+    const maxTimeRef = useRef(maxTime);
+    useEffect(() => { minTimeRef.current = minTime; maxTimeRef.current = maxTime; }, [minTime, maxTime]);
+
+    const chartDataRef = useRef(chartData);
+    useEffect(() => { chartDataRef.current = chartData; }, [chartData]);
+
+    const measurePlot = useCallback(() => {
+      const cont = containerRef.current;
+      if (!cont) return;
+      const grid = cont.querySelector(".recharts-cartesian-grid");
+      if (!grid) return;
+      const gr = grid.getBoundingClientRect();
+      const cr = cont.getBoundingClientRect();
+      plotBoundsRef.current = {
+        left: gr.left - cr.left,
+        width: gr.width,
+        top: gr.top - cr.top,
+        height: gr.height,
+      };
+    }, []);
+
+    useLayoutEffect(() => {
+      const id = setTimeout(measurePlot, 50);
+      return () => clearTimeout(id);
+    }, [measurePlot, chartData, dataKeys]);
+
+    useEffect(() => {
+      const el = containerRef.current;
+      if (!el) return;
+      const ro = new ResizeObserver(measurePlot);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }, [measurePlot]);
+
+    // ── Imperative legend values ─────────────────────────────────────────────
+    const legendValueRefs = useRef(new Map<string, HTMLSpanElement | null>());
+    const hoveredTimeRef = useRef(hoveredTime);
+    useEffect(() => { hoveredTimeRef.current = hoveredTime; }, [hoveredTime]);
+
+    const updateLegendValues = useCallback((time: number) => {
+      const idx = findClosestDataIndex(time);
+      const row = chartDataRef.current[idx] || {};
+      legendValueRefs.current.forEach((el, key) => {
+        if (el) el.textContent = typeof row[key] === "number" ? (row[key] as number).toFixed(2) : "--";
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+
+    useEffect(() => {
+      if (hoveredTime !== null) updateLegendValues(hoveredTime);
+    }, [hoveredTime, updateLegendValues]);
+
+    // Subscribe: move cursor + update legend on every time tick
+    const latestTimeRef = useRef(0);
+    const settleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    useEffect(() => {
+      return subscribe((t) => {
+        latestTimeRef.current = t;
+
+        if (cursorRef.current && plotBoundsRef.current.width > 0) {
+          const { left, width, top, height } = plotBoundsRef.current;
+          const tMin = minTimeRef.current;
+          const tMax = maxTimeRef.current;
+          const p = tMax > tMin ? Math.max(0, Math.min(1, (t - tMin) / (tMax - tMin))) : 0;
+          const cur = cursorRef.current;
+          cur.style.left = `${left + p * width}px`;
+          cur.style.top = `${top}px`;
+          cur.style.height = `${height}px`;
+          cur.style.display = "block";
+        }
+
+        if (hoveredTimeRef.current === null) updateLegendValues(t);
+
+        if (settleTimerRef.current) clearTimeout(settleTimerRef.current);
+        settleTimerRef.current = setTimeout(() => {
+          if (cursorRef.current && plotBoundsRef.current.width > 0) {
+            const { left, width, top, height } = plotBoundsRef.current;
+            const tMin = minTimeRef.current;
+            const tMax = maxTimeRef.current;
+            const p = tMax > tMin ? Math.max(0, Math.min(1, (latestTimeRef.current - tMin) / (tMax - tMin))) : 0;
+            cursorRef.current.style.left = `${left + p * width}px`;
+            cursorRef.current.style.top = `${top}px`;
+            cursorRef.current.style.height = `${height}px`;
+          }
+          if (hoveredTimeRef.current === null) updateLegendValues(latestTimeRef.current);
+        }, 100);
+      });
+    }, [subscribe, updateLegendValues]);
+
     const handleMouseLeave = () => {
       setHoveredTime(null);
     };
@@ -139,12 +236,9 @@ const SingleDataGraph = React.memo(
       }
     };
 
-    // Custom legend to show current value next to each series
+    // Custom legend — value spans updated imperatively via legendValueRefs
+    // so the legend never re-renders on time changes.
     const CustomLegend = () => {
-      const closestIndex = findClosestDataIndex(
-        hoveredTime != null ? hoveredTime : currentTime,
-      );
-      const currentData = chartData[closestIndex] || {};
 
       // Parse dataKeys into groups (dot notation)
       const groups: Record<string, string[]> = {};
@@ -215,8 +309,11 @@ const SingleDataGraph = React.memo(
                         style={{ accentColor: color }}
                       />
                       <span className={`text-xs break-all w-36 ${visibleKeys.includes(key) ? "text-white" : "text-gray-400"}`}>{key.slice(group.length + 1)}</span>
-                      <span className={`text-xs font-mono ml-auto ${visibleKeys.includes(key) ? "text-orange-300" : "text-gray-500"}`}>
-                        {typeof currentData[key] === "number" ? currentData[key].toFixed(2) : "--"}
+                      <span
+                        ref={(el) => legendValueRefs.current.set(key, el)}
+                        className={`text-xs font-mono ml-auto ${visibleKeys.includes(key) ? "text-orange-300" : "text-gray-500"}`}
+                      >
+                        --
                       </span>
                     </label>
                   ))}
@@ -237,8 +334,11 @@ const SingleDataGraph = React.memo(
                   style={{ accentColor: color }}
                 />
                 <span className={`text-sm break-all w-40 ${visibleKeys.includes(key) ? "text-white" : "text-gray-400"}`}>{key}</span>
-                <span className={`text-sm font-mono ml-auto ${visibleKeys.includes(key) ? "text-orange-300" : "text-gray-500"}`}>
-                  {typeof currentData[key] === "number" ? currentData[key].toFixed(2) : "--"}
+                <span
+                  ref={(el) => legendValueRefs.current.set(key, el)}
+                  className={`text-sm font-mono ml-auto ${visibleKeys.includes(key) ? "text-orange-300" : "text-gray-500"}`}
+                >
+                  --
                 </span>
               </label>
             );
@@ -249,7 +349,24 @@ const SingleDataGraph = React.memo(
 
     return (
       <div className="w-full">
-        <div className="w-full h-80" onMouseLeave={handleMouseLeave}>
+        <div
+          ref={containerRef}
+          className="relative w-full h-80"
+          onMouseLeave={handleMouseLeave}
+        >
+          {/* Cursor line — moved imperatively by the subscribe callback */}
+          <div
+            ref={cursorRef}
+            style={{
+              display: "none",
+              position: "absolute",
+              width: 2,
+              background: "#f97316",
+              opacity: 0.7,
+              pointerEvents: "none",
+              zIndex: 10,
+            }}
+          />
           <ResponsiveContainer width="100%" height="100%">
             <LineChart
               data={chartData}
@@ -268,24 +385,16 @@ const SingleDataGraph = React.memo(
               <CartesianGrid strokeDasharray="3 3" stroke="#444" />
               <XAxis
                 dataKey="timestamp"
-                label={{
-                  value: "time",
-                  position: "insideBottomLeft",
-                  fill: "#cbd5e1",
-                }}
+                type="number"
+                scale="linear"
                 domain={[
                   chartData.at(0)?.timestamp ?? 0,
                   chartData.at(-1)?.timestamp ?? 0,
                 ]}
-                ticks={useMemo(
-                  () =>
-                    Array.from(
-                      new Set(chartData.map((d) => Math.ceil(d.timestamp))),
-                    ),
-                  [chartData],
-                )}
+                tickFormatter={(v: number) => `${v.toFixed(1)}s`}
                 stroke="#cbd5e1"
-                minTickGap={20} // Increased for fewer ticks
+                tick={{ fill: "#cbd5e1" }}
+                minTickGap={30}
                 allowDataOverflow={true}
               />
               <YAxis
@@ -295,14 +404,7 @@ const SingleDataGraph = React.memo(
                 allowDataOverflow={true}
               />
 
-              <Tooltip
-                content={() => null}
-                active={true}
-                isAnimationActive={false}
-                defaultIndex={
-                  !hoveredTime ? findClosestDataIndex(currentTime) : undefined
-                }
-              />
+              <Tooltip content={() => null} isAnimationActive={false} />
 
               {/* Render lines for visible dataKeys only */}
               {dataKeys.map((key) => {

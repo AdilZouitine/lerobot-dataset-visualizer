@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef } from "react";
-import { usePlayback, useTime } from "../context/time-context";
+import { usePlayback, useTimeControl } from "../context/time-context";
 import { FaExpand, FaCompress, FaTimes, FaEye } from "react-icons/fa";
 
 /**
@@ -39,7 +39,7 @@ export const SimpleVideosPlayer = ({
   videosInfo,
   onVideosReady,
 }: VideoPlayerProps) => {
-  const { setCurrentTime, subscribe } = useTime();
+  const { setCurrentTime, subscribe } = useTimeControl();
   const { isPlaying, setIsPlaying } = usePlayback();
   const videoRefs = useRef<(HTMLVideoElement | null)[]>([]);
   const hasSignaledReadyRef = useRef(false);
