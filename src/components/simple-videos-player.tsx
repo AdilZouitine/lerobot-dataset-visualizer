@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef } from "react";
-import { usePlayback, useTime } from "../context/time-context";
+import { usePlayback, useTimeControl } from "../context/time-context";
 import { FaExpand, FaCompress, FaTimes, FaEye } from "react-icons/fa";
 
 /**
@@ -29,14 +29,25 @@ type VideoPlayerProps = {
   onVideosReady?: () => void;
 };
 
+// Sync thresholds — loose during playback to prevent the Chrome feedback loop
+// (seeking triggers onTimeUpdate → setCurrentTime → sync effect → seek → loop).
+// Tight when paused so manual frame-stepping is frame-accurate.
+const VIDEO_SYNC_PLAYING = 1.0;
+const VIDEO_SYNC_PAUSED = 0.05;
+
 export const SimpleVideosPlayer = ({
   videosInfo,
   onVideosReady,
 }: VideoPlayerProps) => {
-  const { currentTime, setCurrentTime } = useTime();
+  const { setCurrentTime, subscribe } = useTimeControl();
   const { isPlaying, setIsPlaying } = usePlayback();
   const videoRefs = useRef<(HTMLVideoElement | null)[]>([]);
   const hasSignaledReadyRef = useRef(false);
+
+  // Kept in a ref so the subscribe callback always reads the current play state
+  // without needing to re-subscribe whenever isPlaying changes.
+  const isPlayingRef = useRef(isPlaying);
+  useEffect(() => { isPlayingRef.current = isPlaying; }, [isPlaying]);
   const [hiddenVideos, setHiddenVideos] = React.useState<string[]>([]);
   const [enlargedVideo, setEnlargedVideo] = React.useState<string | null>(null);
   const [showHiddenMenu, setShowHiddenMenu] = React.useState(false);
@@ -92,103 +103,80 @@ export const SimpleVideosPlayer = ({
     const VIDEO_LOAD_TIMEOUT = 120000; // 120 seconds
     const timeoutIds: NodeJS.Timeout[] = [];
 
+    // Capture cleanups in the closure so each effect run removes exactly the
+    // listeners it added — correct under React Strict Mode double-invocation
+    // (the _segmentHandlers property approach loses the first run's cleanup).
+    const cleanups: (() => void)[] = [];
+
     videoRefs.current.forEach((video, index) => {
-      if (video) {
-        const info = videosInfo[index];
-        videoStatuses.set(index, 'pending');
+      if (!video) return;
+      const info = videosInfo[index];
+      videoStatuses.set(index, 'pending');
 
-        // Timeout handler for videos that never load (auth failure on private datasets)
-        // Only mark as failed if there's truly no network activity (networkState === 3 means error)
-        const timeoutId = setTimeout(() => {
-          if (videoStatuses.get(index) === 'pending') {
-            // If video is actively loading (networkState=2) or has data (readyState>0), don't fail it
-            if (video.networkState === 2 || video.readyState > 0) {
-              return; // Don't mark as failed, video is still loading
-            }
-            markVideoReady(index, 'failed');
-          }
-        }, VIDEO_LOAD_TIMEOUT);
-        timeoutIds.push(timeoutId);
-
-        // Error handler for videos
-        const handleError = () => {
+      // Timeout for videos that never load (auth failure on private datasets).
+      // Don't fail if still actively loading or already has data.
+      const timeoutId = setTimeout(() => {
+        if (videoStatuses.get(index) === 'pending') {
+          if (video.networkState === 2 || video.readyState > 0) return;
           markVideoReady(index, 'failed');
+        }
+      }, VIDEO_LOAD_TIMEOUT);
+      timeoutIds.push(timeoutId);
+
+      const handleError = () => { markVideoReady(index, 'failed'); };
+      video.addEventListener('error', handleError);
+      cleanups.push(() => video.removeEventListener('error', handleError));
+
+      if (info.isSegmented) {
+        const segmentStart = info.segmentStart || 0;
+
+        const handleTimeUpdate = () => {
+          const segmentEnd = info.segmentEnd || video.duration;
+          if (video.currentTime >= segmentEnd - 0.05) {
+            video.currentTime = segmentStart;
+            if (index === firstVisibleIdx) setCurrentTime(0);
+          }
         };
-        video.addEventListener('error', handleError);
 
-        // Setup segment boundaries
-        if (info.isSegmented) {
-          const handleTimeUpdate = () => {
-            const segmentEnd = info.segmentEnd || video.duration;
-            const segmentStart = info.segmentStart || 0;
+        const handleLoadedData = () => {
+          video.currentTime = segmentStart;
+          markVideoReady(index, 'ready');
+        };
 
-            if (video.currentTime >= segmentEnd - 0.05) {
-              video.currentTime = segmentStart;
-              // Also update the global time to reset to start
-              if (index === firstVisibleIdx) {
-                setCurrentTime(0);
-              }
-            }
-          };
+        video.addEventListener('timeupdate', handleTimeUpdate);
+        cleanups.push(() => video.removeEventListener('timeupdate', handleTimeUpdate));
 
-          const handleLoadedData = () => {
-            video.currentTime = info.segmentStart || 0;
-            markVideoReady(index, 'ready');
-          };
-
-          video.addEventListener('timeupdate', handleTimeUpdate);
-          video.addEventListener('loadeddata', handleLoadedData);
-
-          // Check if video already has enough data (event might have fired before we attached)
-          if (video.readyState >= 1) {
-            video.currentTime = info.segmentStart || 0;
-            markVideoReady(index, 'ready');
-          }
-
-          // Store cleanup
-          (video as any)._segmentHandlers = () => {
-            video.removeEventListener('timeupdate', handleTimeUpdate);
-            video.removeEventListener('loadeddata', handleLoadedData);
-            video.removeEventListener('error', handleError);
-          };
+        // If the video already has frame data (navigating back to the same URL,
+        // or React Strict Mode re-run after a fast camera loaded), loadeddata
+        // will not fire again — call the handler immediately.
+        if (video.readyState >= 2) {
+          handleLoadedData();
         } else {
-          // For non-segmented videos, handle end of video
-          const handleEnded = () => {
-            video.currentTime = 0;
-            if (index === firstVisibleIdx) {
-              setCurrentTime(0);
-            }
-          };
+          video.addEventListener('loadeddata', handleLoadedData);
+          cleanups.push(() => video.removeEventListener('loadeddata', handleLoadedData));
+        }
+      } else {
+        const handleEnded = () => {
+          video.currentTime = 0;
+          if (index === firstVisibleIdx) setCurrentTime(0);
+        };
 
-          const handleCanPlayThrough = () => {
-            markVideoReady(index, 'ready');
-          };
+        video.addEventListener('ended', handleEnded);
+        cleanups.push(() => video.removeEventListener('ended', handleEnded));
 
-          video.addEventListener('ended', handleEnded);
+        if (video.readyState >= 4) {
+          markVideoReady(index, 'ready');
+        } else {
+          const handleCanPlayThrough = () => { markVideoReady(index, 'ready'); };
           video.addEventListener('canplaythrough', handleCanPlayThrough, { once: true });
-
-          // Check if video already has enough data (event might have fired before we attached)
-          if (video.readyState >= 4) {
-            markVideoReady(index, 'ready');
-          }
-
-          // Store cleanup
-          (video as any)._segmentHandlers = () => {
-            video.removeEventListener('ended', handleEnded);
-            video.removeEventListener('error', handleError);
-          };
+          cleanups.push(() => video.removeEventListener('canplaythrough', handleCanPlayThrough));
         }
       }
     });
 
     return () => {
-      // Clear all timeouts
       timeoutIds.forEach(id => clearTimeout(id));
-      videoRefs.current.forEach((video) => {
-        if (video && (video as any)._segmentHandlers) {
-          (video as any)._segmentHandlers();
-        }
-      });
+      cleanups.forEach(fn => fn());
     };
   }, [videosInfo, onVideosReady, setIsPlaying, firstVisibleIdx, setCurrentTime]);
 
@@ -213,26 +201,29 @@ export const SimpleVideosPlayer = ({
     });
   }, [isPlaying, videosReady, hiddenVideos, videosInfo]);
 
-  // Sync video times
+  // Sync video times via subscribe rather than a currentTime useEffect.
+  // subscribe fires synchronously on every setCurrentTime call without going
+  // through React's render cycle, which eliminates the Chrome feedback loop:
+  //   onTimeUpdate → setCurrentTime → React re-render → sync effect
+  //   → video.currentTime = t → onTimeUpdate → ... (infinite loop)
+  // Adaptive threshold: loose (1 s) during playback, tight (0.05 s) when paused.
   useEffect(() => {
     if (!videosReady) return;
 
-    videoRefs.current.forEach((video, index) => {
-      if (video && !hiddenVideos.includes(videosInfo[index].filename)) {
+    return subscribe((t) => {
+      videoRefs.current.forEach((video, index) => {
+        if (!video || hiddenVideos.includes(videosInfo[index].filename)) return;
+
         const info = videosInfo[index];
-        let targetTime = currentTime;
+        const targetTime = info.isSegmented ? (info.segmentStart || 0) + t : t;
+        const threshold = isPlayingRef.current ? VIDEO_SYNC_PLAYING : VIDEO_SYNC_PAUSED;
 
-        if (info.isSegmented) {
-          targetTime = (info.segmentStart || 0) + currentTime;
-        }
-
-        const drift = Math.abs(video.currentTime - targetTime);
-        if (drift > 0.2) {
+        if (Math.abs(video.currentTime - targetTime) > threshold) {
           video.currentTime = targetTime;
         }
-      }
+      });
     });
-  }, [currentTime, videosInfo, videosReady, hiddenVideos]);
+  }, [subscribe, videosInfo, videosReady, hiddenVideos]);
 
   // Handle time update from first visible video
   const handleTimeUpdate = (e: React.SyntheticEvent<HTMLVideoElement>) => {

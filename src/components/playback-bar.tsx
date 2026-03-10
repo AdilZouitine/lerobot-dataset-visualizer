@@ -1,5 +1,5 @@
-import React, { useMemo } from "react";
-import { usePlayback, useTime } from "../context/time-context";
+import React from "react";
+import { useTimeControl, usePlayback } from "../context/time-context";
 import {
   FaPlay,
   FaPause,
@@ -10,41 +10,39 @@ import {
   FaArrowUp,
 } from "react-icons/fa";
 
-import { debounce } from "@/utils/debounce";
-
+// PlaybackBar uses useTimeControl (stable context) + usePlayback, so it is
+// never re-rendered by time updates. The slider thumb and time display are
+// updated imperatively via the subscribe callback instead, which runs at the
+// full timeupdate rate without going through React's render cycle.
 const PlaybackBar: React.FC = () => {
-  const { duration, currentTime, setCurrentTime } = useTime();
+  const { duration, setCurrentTime, subscribe } = useTimeControl();
   const { isPlaying, setIsPlaying } = usePlayback();
 
+  const sliderRef = React.useRef<HTMLInputElement>(null);
+  const timeDisplayRef = React.useRef<HTMLSpanElement>(null);
   const sliderActiveRef = React.useRef(false);
   const wasPlayingRef = React.useRef(false);
-  const [sliderValue, setSliderValue] = React.useState(currentTime);
+  // Track current time in a ref so click handlers can read it without
+  // needing currentTime as React state (which would cause re-renders).
+  const currentTimeRef = React.useRef(0);
 
-  // Only update sliderValue from context if not dragging
+  // Imperatively move the slider and update the time display on every tick.
   React.useEffect(() => {
-    if (!sliderActiveRef.current) {
-      setSliderValue(currentTime);
-    }
-  }, [currentTime]);
-
-  // Memoize debounced function to prevent recreation on every render
-  // This was causing multiple debounce timers that all fired together
-  const updateTime = useMemo(
-    () =>
-      debounce((t: number) => {
-        setCurrentTime(t);
-      }, 50), // Reduced from 200ms to 50ms for more responsive slider
-    [setCurrentTime]
-  );
+    return subscribe((t) => {
+      currentTimeRef.current = t;
+      if (sliderRef.current && !sliderActiveRef.current) {
+        sliderRef.current.value = String(t);
+      }
+      if (timeDisplayRef.current) {
+        timeDisplayRef.current.textContent = `${Math.floor(t)} / ${Math.floor(duration)}`;
+      }
+    });
+  }, [subscribe, duration]);
 
   const handleSliderChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const t = Number(e.target.value);
-    setSliderValue(t);
-    // During drag, keep the UI responsive by avoiding global time updates
-    // (which trigger heavy re-renders + video range seeks). We commit on mouse/touch up.
-    if (!sliderActiveRef.current) {
-      updateTime(t);
-    }
+    currentTimeRef.current = t;
+    setCurrentTime(t);
   };
 
   const handleSliderMouseDown = () => {
@@ -55,18 +53,17 @@ const PlaybackBar: React.FC = () => {
 
   const handleSliderMouseUp = () => {
     sliderActiveRef.current = false;
-    setCurrentTime(sliderValue); // Snap to final value
+    setCurrentTime(currentTimeRef.current);
     if (wasPlayingRef.current) {
       setIsPlaying(true);
     }
-    // If it was paused before, keep it paused
   };
 
   return (
     <div className="flex items-center gap-4 w-full max-w-4xl mx-auto sticky bottom-0 bg-slate-900/95 px-4 py-3 rounded-3xl mt-auto">
       <button
         title="Jump backward 5 seconds"
-        onClick={() => setCurrentTime(Math.max(0, currentTime - 5))}
+        onClick={() => setCurrentTime(Math.max(0, currentTimeRef.current - 5))}
         className="text-2xl hidden md:block"
       >
         <FaBackward size={24} />
@@ -89,7 +86,7 @@ const PlaybackBar: React.FC = () => {
       </button>
       <button
         title="Jump forward 5 seconds"
-        onClick={() => setCurrentTime(Math.min(duration, currentTime + 5))}
+        onClick={() => setCurrentTime(Math.min(duration, currentTimeRef.current + 5))}
         className="text-2xl hidden md:block"
       >
         <FaForward size={24} />
@@ -102,11 +99,12 @@ const PlaybackBar: React.FC = () => {
         <FaUndoAlt size={24} />
       </button>
       <input
+        ref={sliderRef}
         type="range"
         min={0}
         max={duration}
         step={0.01}
-        value={sliderValue}
+        defaultValue={0}
         onChange={handleSliderChange}
         onMouseDown={handleSliderMouseDown}
         onMouseUp={handleSliderMouseUp}
@@ -115,8 +113,11 @@ const PlaybackBar: React.FC = () => {
         className="flex-1 mx-2 accent-orange-500 focus:outline-none focus:ring-0"
         aria-label="Seek video"
       />
-      <span className="w-16 text-right tabular-nums text-xs text-slate-200 shrink-0">
-        {Math.floor(sliderValue)} / {Math.floor(duration)}
+      <span
+        ref={timeDisplayRef}
+        className="w-16 text-right tabular-nums text-xs text-slate-200 shrink-0"
+      >
+        0 / {Math.floor(duration)}
       </span>
 
       <div className="text-xs text-slate-300 select-none ml-8 flex-col gap-y-0.5 hidden md:flex">
@@ -127,6 +128,13 @@ const PlaybackBar: React.FC = () => {
             </span>
           </span>{" "}
           to pause/unpause
+        </p>
+        <p>
+          <span className="inline-flex items-center gap-1 font-mono align-middle">
+            <span className="px-1.5 py-0.5 rounded border border-slate-400 bg-slate-800 text-slate-200 text-xs shadow-inner">◀</span>
+            <span className="px-1.5 py-0.5 rounded border border-slate-400 bg-slate-800 text-slate-200 text-xs shadow-inner">▶</span>
+          </span>{" "}
+          step 1 frame (paused) / 10 frames (playing)
         </p>
         <p>
           <span className="inline-flex items-center gap-1 font-mono align-middle">

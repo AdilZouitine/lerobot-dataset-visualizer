@@ -175,8 +175,16 @@ function EpisodeViewerInner({ data, org, dataset }: { data: any; org?: string; d
 
   // State
   // Use context for time sync
-  const { currentTime, setCurrentTime } = useTime();
+  const { currentTime, setCurrentTime, subscribe, duration } = useTime();
   const { setIsPlaying, isPlaying } = usePlayback();
+
+  // Refs so the keydown handler always reads fresh values without stale closures.
+  const latestTimeRef = useRef(currentTime);
+  const isPlayingRef = useRef(isPlaying);
+  useEffect(() => {
+    return subscribe((t) => { latestTimeRef.current = t; });
+  }, [subscribe]);
+  useEffect(() => { isPlayingRef.current = isPlaying; }, [isPlaying]);
 
   // Pagination state
   const pageSize = 100;
@@ -259,11 +267,22 @@ function EpisodeViewerInner({ data, org, dataset }: { data: any; org?: string; d
 
   // Handle keyboard shortcuts
   const handleKeyDown = (e: KeyboardEvent) => {
+    const tag = (e.target as HTMLElement).tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+
     const { key } = e;
 
     if (key === " ") {
       e.preventDefault();
       setIsPlaying((prev: boolean) => !prev);
+    } else if (key === "ArrowLeft" || key === "ArrowRight") {
+      e.preventDefault();
+      const fps = datasetInfo.fps || 30;
+      // 1 frame when paused for precise inspection, 10 frames when playing.
+      const frames = isPlayingRef.current ? 10 : 1;
+      const step = frames / fps;
+      const delta = key === "ArrowRight" ? step : -step;
+      setCurrentTime(Math.max(0, Math.min(duration, latestTimeRef.current + delta)));
     } else if (key === "ArrowDown" || key === "ArrowUp") {
       e.preventDefault();
       const nextEpisodeId = key === "ArrowDown" ? episodeId + 1 : episodeId - 1;
